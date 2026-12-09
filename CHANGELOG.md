@@ -28,6 +28,9 @@
   legacy config variants, the redundant signature timestamp cache check, and
   the unresolved `partial` response fallback.
 - `best_audio()` now uses a single ordering instead of four fallback passes.
+- Parallel range downloads now write each range at its final offset with
+  positional writes instead of serializing `seek` + `write` behind a shared
+  file mutex.
 - `tokio` uses explicit features instead of `full`; `clap` and
   `tracing-subscriber` are optional CLI-only dependencies, so the Node addon
   no longer compiles them.

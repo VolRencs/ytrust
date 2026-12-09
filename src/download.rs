@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::io::{IsTerminal, SeekFrom};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -13,9 +13,9 @@ use futures_util::stream::FuturesUnordered;
 use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+use tokio::sync::OnceCell;
 use tracing::{debug, warn};
 
 use crate::constants::WEB_UA;
@@ -625,7 +625,10 @@ impl Downloader {
         if raw_file.metadata().await?.len() != total {
             raw_file.set_len(total).await?;
         }
-        let file = Arc::new(AsyncMutex::new(raw_file));
+        // Positional writes let every range write its own offset without a
+        // shared seek+write lock. Each write runs on the blocking pool; the
+        // ranges are disjoint, so no extra synchronization is needed.
+        let file = Arc::new(raw_file.into_std().await);
 
         let ranges = parallel_ranges(total, state.chunk_size);
         if ranges.is_empty() {
@@ -859,7 +862,7 @@ impl Downloader {
         format: &Format,
         start: u64,
         end: u64,
-        file: Arc<AsyncMutex<tokio::fs::File>>,
+        file: Arc<std::fs::File>,
     ) -> Result<u64> {
         let expected = end.saturating_sub(start).saturating_add(1);
         let request = self
@@ -888,9 +891,14 @@ impl Downloader {
             }
         }
         let body = read_media_body(response, expected).await?;
-        let mut file = file.lock().await;
-        file.seek(SeekFrom::Start(start)).await?;
-        file.write_all(&body).await?;
+        tokio::task::spawn_blocking(move || write_all_at(&file, &body, start))
+            .await
+            .map_err(|error| {
+                YtrustError::coded(
+                    ErrorCode::Io,
+                    format!("parallel range write task failed: {error}"),
+                )
+            })??;
         Ok(expected)
     }
 
@@ -2043,6 +2051,37 @@ fn parallel_ranges(total: u64, chunk_size: u64) -> Vec<(u64, u64)> {
     ranges
 }
 
+#[cfg(unix)]
+fn write_all_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    file.write_all_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+
+    let mut written = 0;
+    while written < buf.len() {
+        let count = file.seek_write(&buf[written..], offset + written as u64)?;
+        if count == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        written += count;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn write_all_at(file: &std::fs::File, buf: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let mut file = file.try_clone()?;
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(buf)
+}
+
 async fn read_media_body(response: reqwest::Response, expected: u64) -> Result<Vec<u8>> {
     let mut body = Vec::with_capacity(usize::try_from(expected.min(16 * 1024 * 1024)).unwrap_or(0));
     let mut stream = response.bytes_stream();
@@ -2710,6 +2749,39 @@ mod tests {
         let mut ranges = records.lock().unwrap().clone();
         ranges.sort_unstable();
         assert_eq!(ranges, vec![(8, 15), (16, 19)]);
+    }
+
+    #[tokio::test]
+    async fn parallel_download_writes_ranges_at_offsets() {
+        let body: Vec<u8> = (0..64u8).collect();
+        let (url, records) = spawn_range_server(body.clone(), 206).await;
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("video.mp4");
+        let format = media_format(&url, body.len() as u64);
+        let part = format_part_path(&destination, &format, "video");
+        seed_parallel_file(&part, &format, body.len() as u64, Vec::new(), &[0u8; 64]).await;
+
+        test_downloader(4, 0)
+            .download_http(&format, &destination, "test", None, "video")
+            .await
+            .unwrap();
+
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
+        let mut ranges = records.lock().unwrap().clone();
+        ranges.sort_unstable();
+        assert_eq!(
+            ranges,
+            vec![
+                (0, 7),
+                (8, 15),
+                (16, 23),
+                (24, 31),
+                (32, 39),
+                (40, 47),
+                (48, 55),
+                (56, 63)
+            ]
+        );
     }
 
     #[tokio::test]
