@@ -9,15 +9,18 @@ applications can resolve YouTube metadata and media URLs without spawning an
 external binary.
 
 Player formats are resolved through YouTube's TVHTML5 (`tv_samsung`) client
-first, with VisionOS as a JSLess fallback. Cookies are only sent to clients
-that support them, and `web_embedded` remains a last resort.
+first, with VisionOS as a JSLess fallback, `tv_downgraded` as the authenticated
+TV fallback, and `ios_producer` for made-for-kids videos. Cookies are only sent
+to clients that support them. The obsolete general `web_embedded` fallback has
+been removed: it now shares the web PO-token policy and no longer works without
+a token.
 
 ## Requirements
 
 - Rust 1.100+ to build from source
 - Node.js 26+ for the native module (prebuilt addon targets `linux-x64-gnu`, glibc 2.35+)
-- Node.js 20+ for `signatureCipher`/`n` solving in the CLI (optional; needed only
-  when YouTube exposes ciphered formats). If Node.js is unavailable, pass
+- Node.js 26+ for `signatureCipher`/`n` solving in the CLI (needed only when
+  YouTube exposes ciphered formats). If Node.js is unavailable, pass
   `--js-runtimes none` so ytrust prefers the JSLess VisionOS client first.
 - ffmpeg with the codecs you need when converting or merging media
 
@@ -28,21 +31,24 @@ cargo build --release
 
 cd node
 pnpm install
-pnpm build        # produces ytrust.linux-x64-gnu.node and native.cjs
+pnpm build:solver  # regenerate solver/solver.min.js from vendor/ejs
+pnpm build         # produces ytrust.linux-x64-gnu.node and native.cjs
 ```
 
 The Node addon ships as a prebuilt `.node` binary; consumers do not need a Rust
-toolchain. It bundles yt-dlp's EJS challenge solver so `n`-challenge URLs are
-returned without unresolved signatures. Fresh googlevideo URLs can still hit a
-short CDN cold-start `403`; external downloaders should retry that response
-(for ffmpeg, add `-reconnect_on_http_error 403`) or use
+toolchain. It bundles ytrust's own build of the yt-dlp EJS 0.9.0 challenge
+solver (single self-contained file, meriyah 7.4.5, astring 1.9.0) so
+`n`-challenge URLs are returned without unresolved signatures. Fresh
+googlevideo URLs can still hit a short CDN cold-start `403`; external
+downloaders should retry that response (for ffmpeg, add
+`-reconnect_on_http_error 403`) or use
 `resolveAudio(..., { ensurePlayable: true })`. Signature timestamps for the
-TVHTML5 player are read from the watch page's `ytcfg`, so resolves no longer
-download the player JS before the player API request. The player JS source is
-fetched only for challenge solving (optionally in parallel with the player API)
-and is cached with in-flight deduplication. Player JS URLs are cached for 30
-minutes, and the preprocessed player is reused across videos to keep subsequent
-resolves fast.
+TVHTML5 player are read from the watch page's `ytcfg`, so regular resolves do
+not download the player JS before the player API request. The player JS source
+is fetched only for challenge solving and is cached with in-flight
+deduplication. Player JS URLs are cached for 30 minutes, and the preprocessed
+player is reused across videos to keep subsequent resolves fast. `tv_downgraded`
+uses the `tcl` player variant with an 8-digit signature timestamp.
 
 ## CLI
 
@@ -80,7 +86,7 @@ ytrust --js-runtimes node:/usr/bin/node "https://www.youtube.com/watch?v=..."
 ```
 
 Run `ytrust --help` for the full list of options. The CLI bundles the same EJS
-challenge solver as the Node module and runs it through a detected Node.js
+challenge solver as the Node module and runs it through a detected Node.js 26+
 runtime; pass `--js-runtimes none` to disable it, or `node:PATH` to select a
 specific binary. `--no-solve` skips challenge solving for `-J`, `-F`,
 `--list-audio-tracks`, `--simulate` and `--skip-download`; unresolved formats are marked with

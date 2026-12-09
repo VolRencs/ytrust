@@ -5,13 +5,12 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell as AsyncOnceCell;
-use tokio::task::JoinHandle;
 use url::Url;
 
 use crate::constants::{
+    IOS_PRODUCER_CLIENT_ID, IOS_PRODUCER_CLIENT_VERSION, IOS_PRODUCER_UA, TV_DOWNGRADED_UA,
     TV_SAMSUNG_CLIENT_ID, TV_SAMSUNG_CLIENT_VERSION, TV_SAMSUNG_UA, VISIONOS_CLIENT_ID,
-    VISIONOS_CLIENT_VERSION, VISIONOS_UA, WEB_CLIENT_ID, WEB_CLIENT_VERSION,
-    WEB_EMBEDDED_CLIENT_ID, WEB_EMBEDDED_CLIENT_VERSION, WEB_EMBEDDED_UA, WEB_UA,
+    VISIONOS_CLIENT_VERSION, VISIONOS_UA, WEB_CLIENT_ID, WEB_CLIENT_VERSION, WEB_UA,
 };
 use crate::error::{ErrorCode, Result, YtrustError, best_error};
 use crate::http::{
@@ -298,7 +297,6 @@ fn valid_id(id: &str) -> Option<String> {
 pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<VideoInfo> {
     let client = build_client(config)?;
     let mut errors = Vec::new();
-    let mut partial = None;
 
     for &client_kind in client_order(config) {
         tracing::debug!("trying YouTube player client {client_kind:?}");
@@ -308,7 +306,6 @@ pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<Video
                     response,
                     watch_metadata,
                     player_js_url: known_player_url,
-                    source_prefetch,
                 } = fetched;
                 match parse_video_info(video_id, response, client_kind, None) {
                     Ok(mut info) if !info.formats.is_empty() => {
@@ -329,15 +326,9 @@ pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<Video
                             },
                         };
                         let Some(player_url) = player_url else {
-                            partial = Some(info);
                             continue;
                         };
                         info.player_js_url = Some(player_url);
-                        if let Some(prefetch) = source_prefetch
-                            && let Some(Err(error)) = prefetch.wait().await
-                        {
-                            tracing::debug!("player JS prefetch failed: {error}");
-                        }
                         return Ok(info);
                     }
                     Ok(_) => {
@@ -351,23 +342,6 @@ pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<Video
             }
             Err(error) => errors.push(error),
         }
-    }
-
-    match fetch_web_embedded_video(&client, video_id, config).await {
-        Ok(info) if !info.formats.is_empty() => return Ok(info),
-        Ok(_) => {
-            errors.push(YtrustError::coded(
-                ErrorCode::Unavailable,
-                "YouTube returned no formats",
-            ));
-        }
-        Err(error) => errors.push(error),
-    }
-
-    if let Some(info) = partial
-        && info.formats.iter().any(|format| !format.url.is_empty())
-    {
-        return Ok(info);
     }
 
     Err(best_error(errors).unwrap_or_else(|| {
@@ -487,7 +461,7 @@ fn remember_player_js_url(url: &str) {
     *guard = Some((Instant::now(), url.to_string()));
 }
 
-/// Resolve the current player JS URL from the watch or embed page.
+/// Resolve the current player JS URL from the watch page.
 pub async fn player_js_url(video_id: &str, config: &RequestConfig) -> Result<String> {
     if valid_id(video_id).is_none() {
         return Err(YtrustError::coded(
@@ -507,35 +481,13 @@ pub async fn player_js_url(video_id: &str, config: &RequestConfig) -> Result<Str
 async fn fetch_player_js_url(video_id: &str, config: &RequestConfig) -> Result<String> {
     let client = build_client(config)?;
     let watch_url = format!("https://www.youtube.com/watch?v={video_id}&hl=en&gl=US");
-    let watch_error = match fetch_text(&client, &watch_url, config, WEB_UA, None).await {
-        Ok(html) => match extract_player_js_url(&html) {
-            Some(url) => return Ok(url),
-            None => YtrustError::coded(
-                ErrorCode::InvalidResponse,
-                "YouTube watch page has no player JS URL",
-            ),
-        },
-        Err(error) => error,
-    };
-
-    let embed_url = format!("https://www.youtube.com/embed/{video_id}?html5=1");
-    match fetch_text(
-        &client,
-        &embed_url,
-        config,
-        WEB_EMBEDDED_UA,
-        Some("https://www.reddit.com/"),
-    )
-    .await
-    {
-        Ok(html) => extract_player_js_url(&html).ok_or_else(|| {
-            YtrustError::coded(
-                ErrorCode::InvalidResponse,
-                "YouTube embed page has no player JS URL",
-            )
-        }),
-        Err(_) => Err(watch_error),
-    }
+    let html = fetch_text(&client, &watch_url, config, WEB_UA, None).await?;
+    extract_player_js_url(&html).ok_or_else(|| {
+        YtrustError::coded(
+            ErrorCode::InvalidResponse,
+            "YouTube watch page has no player JS URL",
+        )
+    })
 }
 
 /// Fetch the player JavaScript source through the configured proxy/timeout.
@@ -591,27 +543,31 @@ fn player_js_url_from_cfg(ytcfg: &Value) -> Option<String> {
                 .pointer("/WEB_PLAYER_CONTEXT_CONFIGS/WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER/jsUrl")
                 .and_then(Value::as_str)
         })
-        .or_else(|| ytcfg.get("JS_URL").and_then(Value::as_str))
         .map(|url| {
-            let url = if url.starts_with("http") {
+            if url.starts_with("http") {
                 url.to_string()
             } else if url.starts_with("//") {
                 format!("https:{url}")
             } else {
                 format!("https://www.youtube.com{url}")
-            };
-            normalize_player_js_url(url)
+            }
         })
 }
 
-/// The EJS solver does not understand the newer `*_tcl` player variants yet.
-/// Use the equivalent `*_vflset` variant for both signature timestamp
-/// extraction and challenge solving.
-fn normalize_player_js_url(url: String) -> String {
-    url.replace("player_es6_tcl.vflset", "player_es6.vflset")
-        .replace("player_es6_tcc.vflset", "player_es6.vflset")
-        .replace("player_ias_tcl.vflset", "player_ias.vflset")
-        .replace("player_ias_tcc.vflset", "player_ias.vflset")
+/// Build the `tcl` (8-digit STS) variant URL for the same player ID.
+fn tcl_player_js_url(player_js_url: &str) -> Option<String> {
+    let url = Url::parse(player_js_url).ok()?;
+    let mut segments = url.path_segments()?;
+    if segments.next()? != "s" || segments.next()? != "player" {
+        return None;
+    }
+    let player_id = segments.next()?;
+    if player_id.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "https://www.youtube.com/s/player/{player_id}/player_ias_tcl.vflset/en_US/base.js"
+    ))
 }
 
 const SIGNATURE_CACHE_CAPACITY: usize = 8;
@@ -785,166 +741,10 @@ where
     Ok(source)
 }
 
-/// Background player-JS fetch that is cancelled when it is not awaited.
-pub(crate) struct SourcePrefetch(Option<JoinHandle<Result<Arc<str>>>>);
-
-impl SourcePrefetch {
-    fn spawn(url: String, config: RequestConfig) -> Self {
-        tracing::debug!("player JS prefetch spawned: url={url}");
-        Self(Some(tokio::spawn(async move {
-            player_source(&url, &config).await
-        })))
-    }
-
-    async fn wait(mut self) -> Option<Result<Arc<str>>> {
-        let handle = self.0.take()?;
-        match handle.await {
-            Ok(result) => Some(result),
-            Err(error) => Some(Err(YtrustError::coded(
-                ErrorCode::Unknown,
-                format!("player JS prefetch task failed: {error}"),
-            ))),
-        }
-    }
-}
-
-impl Drop for SourcePrefetch {
-    fn drop(&mut self) {
-        if let Some(handle) = &self.0 {
-            handle.abort();
-        }
-    }
-}
-
-async fn fetch_web_embedded_video(
-    client: &reqwest::Client,
-    video_id: &str,
-    config: &RequestConfig,
-) -> Result<VideoInfo> {
-    let embed_url = format!("https://www.youtube.com/embed/{video_id}?html5=1");
-    let html = fetch_text(
-        client,
-        &embed_url,
-        config,
-        WEB_EMBEDDED_UA,
-        Some("https://www.reddit.com/"),
-    )
-    .await?;
-    let ytcfg = extract_ytcfg(&html).ok_or_else(|| {
-        YtrustError::coded(
-            ErrorCode::InvalidResponse,
-            "YouTube embed page has no ytcfg",
-        )
-    })?;
-    let mut context = ytcfg.get("INNERTUBE_CONTEXT").cloned().ok_or_else(|| {
-        YtrustError::coded(
-            ErrorCode::InvalidResponse,
-            "YouTube embed ytcfg has no context",
-        )
-    })?;
-    let client_context = context
-        .get_mut("client")
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| {
-            YtrustError::coded(
-                ErrorCode::InvalidResponse,
-                "YouTube embed context has no client object",
-            )
-        })?;
-    client_context.insert("hl".to_string(), json!("en"));
-    client_context.insert("timeZone".to_string(), json!("UTC"));
-    client_context.insert("utcOffsetMinutes".to_string(), json!(0));
-    client_context.insert("originalUrl".to_string(), json!(embed_url));
-    match context.get_mut("thirdParty") {
-        Some(Value::Object(third_party)) => {
-            third_party.insert("embedUrl".to_string(), json!("https://www.reddit.com/"));
-        }
-        _ => {
-            context["thirdParty"] = json!({"embedUrl": "https://www.reddit.com/"});
-        }
-    }
-
-    let visitor_data = ytcfg
-        .pointer("/INNERTUBE_CONTEXT/client/visitorData")
-        .and_then(Value::as_str)
-        .or_else(|| ytcfg.get("VISITOR_DATA").and_then(Value::as_str));
-    let player_js_url = player_js_url_from_cfg(&ytcfg).ok_or_else(|| {
-        YtrustError::coded(
-            ErrorCode::InvalidResponse,
-            "YouTube embed ytcfg has no player JS URL",
-        )
-    })?;
-    remember_player_js_url(&player_js_url);
-    let signature_timestamp = match sts_from_ytcfg(&ytcfg).or_else(|| cached_sts(&player_js_url)) {
-        Some(value) => value,
-        None => signature_timestamp(&player_js_url, config).await?,
-    };
-    let encrypted_flags = ytcfg
-        .pointer("/WEB_PLAYER_CONTEXT_CONFIGS/WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER/encryptedHostFlags")
-        .and_then(Value::as_str);
-    let client_version = ytcfg
-        .pointer("/INNERTUBE_CONTEXT/client/clientVersion")
-        .and_then(Value::as_str)
-        .unwrap_or(WEB_EMBEDDED_CLIENT_VERSION);
-    let mut body = json!({
-        "context": context,
-        "videoId": video_id,
-        "playbackContext": playback_context(Some(signature_timestamp), encrypted_flags),
-        "contentCheckOk": true,
-        "racyCheckOk": true,
-    });
-    let user_session_id = ytcfg.get("USER_SESSION_ID").and_then(Value::as_str);
-    let mut response: PlayerResponse = post_innertube(
-        client,
-        web_embedded_player_request(&body, client_version, visitor_data, user_session_id),
-        config,
-    )
-    .await?;
-    if needs_page_reload(&response)
-        && let Ok(fresh) = signature_timestamp_fresh(&player_js_url, config).await
-    {
-        tracing::debug!("retrying embed player request with a fresh signature timestamp");
-        body["playbackContext"] = playback_context(Some(fresh), encrypted_flags);
-        response = post_innertube(
-            client,
-            web_embedded_player_request(&body, client_version, visitor_data, user_session_id),
-            config,
-        )
-        .await?;
-    }
-    let mut info = parse_video_info(
-        video_id,
-        response,
-        ClientKind::WebEmbedded,
-        Some(player_js_url),
-    )?;
-    if info.upload_date.is_empty() {
-        info.upload_date = upload_date_from_html(&html).unwrap_or_default();
-    }
-    Ok(info)
-}
-
-fn upload_date_from_html(html: &str) -> Option<String> {
-    for marker in ["\"uploadDate\":\"", "\"publishDate\":\""] {
-        if let Some(at) = html.find(marker) {
-            let rest = &html[at + marker.len()..];
-            let value: String = rest.chars().take(10).collect();
-            let date = normalize_upload_date(&value);
-            if date.len() == 8 {
-                return Some(date);
-            }
-        }
-    }
-    None
-}
-
-fn playback_context(sts: Option<u64>, encrypted_flags: Option<&str>) -> Value {
+fn playback_context(sts: Option<u64>) -> Value {
     let mut playback = json!({"html5Preference": "HTML5_PREF_WANTS"});
     if let Some(sts) = sts {
         playback["signatureTimestamp"] = json!(sts);
-    }
-    if let Some(flags) = encrypted_flags {
-        playback["encryptedHostFlags"] = json!(flags);
     }
     json!({"contentPlaybackContext": playback})
 }
@@ -961,13 +761,6 @@ fn needs_page_reload(response: &PlayerResponse) -> bool {
             .to_ascii_lowercase()
             .contains("page needs to be reloaded")
     })
-}
-
-async fn signature_timestamp(player_js_url: &str, config: &RequestConfig) -> Result<u64> {
-    if let Some(value) = cached_sts(player_js_url) {
-        return Ok(value);
-    }
-    signature_timestamp_fresh(player_js_url, config).await
 }
 
 async fn signature_timestamp_fresh(player_js_url: &str, config: &RequestConfig) -> Result<u64> {
@@ -1010,7 +803,7 @@ fn parse_numeric_assignment(rest: &str) -> Option<u64> {
     let digits: String = rest
         .chars()
         .take_while(char::is_ascii_digit)
-        .take(6)
+        .take(8)
         .collect();
     if digits.is_empty() {
         return None;
@@ -1555,14 +1348,23 @@ fn playlist_item_mask(expression: &str, total: usize) -> Result<Vec<bool>> {
     Ok(selected)
 }
 
-/// Client order follows yt-dlp's current defaults: the cookie-capable,
-/// PO-token-free TV client first, with the JSLess VisionOS client as a
-/// fallback. VisionOS is skipped for authenticated sessions because YouTube
-/// does not support cookies for it.
+/// Client order follows yt-dlp's current TV-first defaults. `tv_samsung`
+/// stays first so authenticated resolves keep the no-player-JS fast path;
+/// `tv_downgraded` is the upstream authenticated fallback and only pays for
+/// player JS when Samsung is rejected. `ios_producer` is the made-for-kids
+/// fallback. VisionOS and IOS_PRODUCER do not support cookies.
 fn client_order(config: &RequestConfig) -> &'static [ClientKind] {
-    const AUTHENTICATED: &[ClientKind] = &[ClientKind::TvSamsung];
-    const ANONYMOUS: &[ClientKind] = &[ClientKind::TvSamsung, ClientKind::VisionOs];
-    const JS_LESS: &[ClientKind] = &[ClientKind::VisionOs, ClientKind::TvSamsung];
+    const AUTHENTICATED: &[ClientKind] = &[ClientKind::TvSamsung, ClientKind::TvDowngraded];
+    const ANONYMOUS: &[ClientKind] = &[
+        ClientKind::TvSamsung,
+        ClientKind::VisionOs,
+        ClientKind::IosProducer,
+    ];
+    const JS_LESS: &[ClientKind] = &[
+        ClientKind::VisionOs,
+        ClientKind::TvSamsung,
+        ClientKind::IosProducer,
+    ];
 
     if config.prefer_jsless {
         JS_LESS
@@ -1575,25 +1377,15 @@ fn client_order(config: &RequestConfig) -> &'static [ClientKind] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClientKind {
-    WebEmbedded,
     VisionOs,
     TvSamsung,
+    TvDowngraded,
+    IosProducer,
 }
 
 impl ClientKind {
     fn context(self) -> (Value, &'static str, &'static str) {
         match self {
-            Self::WebEmbedded => (
-                json!({
-                    "clientName": "WEB_EMBEDDED_PLAYER",
-                    "clientVersion": WEB_EMBEDDED_CLIENT_VERSION,
-                    "userAgent": WEB_EMBEDDED_UA,
-                    "hl": "en",
-                    "gl": "US",
-                }),
-                WEB_EMBEDDED_CLIENT_ID,
-                WEB_EMBEDDED_CLIENT_VERSION,
-            ),
             Self::VisionOs => (
                 json!({
                     "clientName": "VISIONOS",
@@ -1624,19 +1416,56 @@ impl ClientKind {
                 TV_SAMSUNG_CLIENT_ID,
                 TV_SAMSUNG_CLIENT_VERSION,
             ),
+            Self::TvDowngraded => (
+                json!({
+                    "clientName": "TVHTML5",
+                    "clientVersion": TV_SAMSUNG_CLIENT_VERSION,
+                    "userAgent": TV_DOWNGRADED_UA,
+                    "hl": "en",
+                    "gl": "US",
+                }),
+                TV_SAMSUNG_CLIENT_ID,
+                TV_SAMSUNG_CLIENT_VERSION,
+            ),
+            Self::IosProducer => (
+                json!({
+                    "clientName": "IOS_PRODUCER",
+                    "clientVersion": IOS_PRODUCER_CLIENT_VERSION,
+                    "deviceMake": "Apple",
+                    "deviceModel": "iPhone16,2",
+                    "userAgent": IOS_PRODUCER_UA,
+                    "osName": "iPhone",
+                    "osVersion": "18.3.2.22D82",
+                    "hl": "en",
+                    "gl": "US",
+                }),
+                IOS_PRODUCER_CLIENT_ID,
+                IOS_PRODUCER_CLIENT_VERSION,
+            ),
         }
     }
 
     fn user_agent(self) -> &'static str {
         match self {
             Self::VisionOs => VISIONOS_UA,
-            Self::WebEmbedded => WEB_EMBEDDED_UA,
             Self::TvSamsung => TV_SAMSUNG_UA,
+            Self::TvDowngraded => TV_DOWNGRADED_UA,
+            Self::IosProducer => IOS_PRODUCER_UA,
         }
     }
 
     fn supports_cookies(self) -> bool {
-        !matches!(self, Self::VisionOs)
+        matches!(self, Self::TvSamsung | Self::TvDowngraded)
+    }
+
+    /// Clients whose signature timestamp comes from the watch page or player JS.
+    fn uses_playback_context(self) -> bool {
+        matches!(self, Self::TvSamsung | Self::TvDowngraded)
+    }
+
+    /// `tv_downgraded` requires a `tcl` player with an 8-digit STS.
+    fn requires_tcl_player(self) -> bool {
+        matches!(self, Self::TvDowngraded)
     }
 }
 
@@ -1656,7 +1485,6 @@ struct PlayerFetch {
     response: PlayerResponse,
     watch_metadata: Option<PlayerResponse>,
     player_js_url: Option<String>,
-    source_prefetch: Option<SourcePrefetch>,
 }
 
 fn player_api_request<'a>(body: &'a Value, client_kind: ClientKind) -> InnertubeRequest<'a> {
@@ -1671,25 +1499,6 @@ fn player_api_request<'a>(body: &'a Value, client_kind: ClientKind) -> Innertube
         user_session_id: None,
         browser: false,
         send_cookies: client_kind.supports_cookies(),
-    }
-}
-
-fn web_embedded_player_request<'a>(
-    body: &'a Value,
-    client_version: &'a str,
-    visitor_data: Option<&'a str>,
-    user_session_id: Option<&'a str>,
-) -> InnertubeRequest<'a> {
-    InnertubeRequest {
-        endpoint: "player",
-        body,
-        client_name: WEB_EMBEDDED_CLIENT_ID,
-        client_version,
-        user_agent: WEB_EMBEDDED_UA,
-        visitor_data,
-        user_session_id,
-        browser: true,
-        send_cookies: true,
     }
 }
 
@@ -1708,8 +1517,7 @@ async fn fetch_player_response(
     });
     let mut watch_metadata = None;
     let mut player_js_url = None;
-    let mut source_prefetch = None;
-    if client_kind == ClientKind::TvSamsung {
+    if client_kind.uses_playback_context() {
         // TVHTML5 clients reject requests without a playback context and a
         // current signature timestamp. yt-dlp sends the same fields. The watch
         // page also supplies the metadata TVHTML5 omits from its response.
@@ -1720,58 +1528,70 @@ async fn fetch_player_response(
         {
             watch_metadata = serde_json::from_value(value).ok();
         }
-        player_js_url = ytcfg
+        let base_player_url = ytcfg
             .as_ref()
             .and_then(player_js_url_from_cfg)
             .or_else(cached_player_js_url);
+        player_js_url = if client_kind.requires_tcl_player() {
+            base_player_url.as_deref().and_then(tcl_player_js_url)
+        } else {
+            base_player_url
+        };
         if let Some(player_url) = player_js_url.as_deref() {
-            remember_player_js_url(player_url);
-            if let Some(sts) = ytcfg
-                .as_ref()
-                .and_then(sts_from_ytcfg)
-                .or_else(|| cached_sts(player_url))
-            {
-                body["playbackContext"] = playback_context(Some(sts), None);
-            } else {
-                tracing::debug!("TvSamsung signature timestamp unavailable before player request");
+            if !client_kind.requires_tcl_player() {
+                remember_player_js_url(player_url);
             }
-            if config.prefetch_player_source
-                && config.resolve_player_js
-                && cached_player_source(player_url).is_none()
-            {
-                source_prefetch = Some(SourcePrefetch::spawn(
-                    player_url.to_string(),
-                    config.clone(),
-                ));
+            let sts = if client_kind.requires_tcl_player() {
+                match cached_sts(player_url) {
+                    Some(value) => Some(value),
+                    None => match signature_timestamp_fresh(player_url, config).await {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            tracing::debug!(
+                                "TvDowngraded signature timestamp unavailable: {error}"
+                            );
+                            None
+                        }
+                    },
+                }
+            } else {
+                ytcfg
+                    .as_ref()
+                    .and_then(sts_from_ytcfg)
+                    .or_else(|| cached_sts(player_url))
+            };
+            if let Some(sts) = sts {
+                body["playbackContext"] = playback_context(Some(sts));
+            } else {
+                tracing::debug!("{client_kind:?} signature timestamp unavailable before request");
             }
         } else {
-            tracing::debug!("TvSamsung player JS URL unavailable");
+            tracing::debug!("{client_kind:?} player JS URL unavailable");
         }
     }
 
     let mut response =
         post_innertube(client, player_api_request(&body, client_kind), config).await?;
-    if client_kind == ClientKind::TvSamsung
+    if client_kind.uses_playback_context()
         && needs_page_reload(&response)
         && let Some(player_url) = player_js_url.as_deref()
     {
         match signature_timestamp_fresh(player_url, config).await {
             Ok(fresh) => {
                 tracing::debug!(
-                    "retrying TvSamsung player request with a fresh signature timestamp"
+                    "retrying {client_kind:?} player request with a fresh signature timestamp"
                 );
-                body["playbackContext"] = playback_context(Some(fresh), None);
+                body["playbackContext"] = playback_context(Some(fresh));
                 response =
                     post_innertube(client, player_api_request(&body, client_kind), config).await?;
             }
-            Err(error) => tracing::debug!("TvSamsung reload recovery failed: {error}"),
+            Err(error) => tracing::debug!("{client_kind:?} reload recovery failed: {error}"),
         }
     }
     Ok(PlayerFetch {
         response,
         watch_metadata,
         player_js_url,
-        source_prefetch,
     })
 }
 
@@ -2739,34 +2559,24 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_tcl_and_tcc_player_variants() {
+    fn builds_tcl_player_url_for_the_same_player_id() {
         assert_eq!(
-            normalize_player_js_url(
-                "https://www.youtube.com/s/player/abc/player_es6_tcl.vflset/en_US/base.js"
-                    .to_string()
-            ),
-            "https://www.youtube.com/s/player/abc/player_es6.vflset/en_US/base.js"
+            tcl_player_js_url(
+                "https://www.youtube.com/s/player/abc123/player_ias.vflset/en_US/base.js"
+            )
+            .as_deref(),
+            Some("https://www.youtube.com/s/player/abc123/player_ias_tcl.vflset/en_US/base.js")
         );
         assert_eq!(
-            normalize_player_js_url(
-                "https://www.youtube.com/s/player/abc/player_es6_tcc.vflset/en_US/base.js"
-                    .to_string()
-            ),
-            "https://www.youtube.com/s/player/abc/player_es6.vflset/en_US/base.js"
+            tcl_player_js_url(
+                "https://www.youtube.com/s/player/abc123/player_es6.vflset/en_US/base.js"
+            )
+            .as_deref(),
+            Some("https://www.youtube.com/s/player/abc123/player_ias_tcl.vflset/en_US/base.js")
         );
         assert_eq!(
-            normalize_player_js_url(
-                "https://www.youtube.com/s/player/abc/player_ias_tcl.vflset/en_US/base.js"
-                    .to_string()
-            ),
-            "https://www.youtube.com/s/player/abc/player_ias.vflset/en_US/base.js"
-        );
-        assert_eq!(
-            normalize_player_js_url(
-                "https://www.youtube.com/s/player/abc/player_ias_tcc.vflset/en_US/base.js"
-                    .to_string()
-            ),
-            "https://www.youtube.com/s/player/abc/player_ias.vflset/en_US/base.js"
+            tcl_player_js_url("https://www.youtube.com/watch?v=abc"),
+            None
         );
     }
 
@@ -2781,6 +2591,14 @@ mod tests {
             Some(19369)
         );
         assert_eq!(find_signature_timestamp("var a={sts:19369};"), Some(19369));
+        assert_eq!(
+            find_signature_timestamp("var a={signatureTimestamp:20777001};"),
+            Some(20_777_001)
+        );
+        assert_eq!(
+            find_signature_timestamp("var a={sts:20777001};"),
+            Some(20_777_001)
+        );
         assert_eq!(
             find_signature_timestamp(
                 "var s=\"signatureTimestamp\";var a={signatureTimestamp:19369};"
@@ -3033,16 +2851,27 @@ mod tests {
         let mut config = RequestConfig::default();
         assert_eq!(
             client_order(&config),
-            &[ClientKind::TvSamsung, ClientKind::VisionOs]
+            &[
+                ClientKind::TvSamsung,
+                ClientKind::VisionOs,
+                ClientKind::IosProducer
+            ]
         );
 
         config.sapisid = Some("sid".to_string());
-        assert_eq!(client_order(&config), &[ClientKind::TvSamsung]);
+        assert_eq!(
+            client_order(&config),
+            &[ClientKind::TvSamsung, ClientKind::TvDowngraded]
+        );
 
         config.prefer_jsless = true;
         assert_eq!(
             client_order(&config),
-            &[ClientKind::VisionOs, ClientKind::TvSamsung]
+            &[
+                ClientKind::VisionOs,
+                ClientKind::TvSamsung,
+                ClientKind::IosProducer
+            ]
         );
     }
 
@@ -3070,20 +2899,18 @@ mod tests {
     #[test]
     fn only_cookie_capable_clients_send_cookies() {
         assert!(ClientKind::TvSamsung.supports_cookies());
-        assert!(ClientKind::WebEmbedded.supports_cookies());
+        assert!(ClientKind::TvDowngraded.supports_cookies());
         assert!(!ClientKind::VisionOs.supports_cookies());
+        assert!(!ClientKind::IosProducer.supports_cookies());
     }
 
     #[test]
-    fn extracts_upload_date_from_page_html() {
-        assert_eq!(
-            upload_date_from_html(r#"{"uploadDate":"2009-10-25T07:00:00-07:00"}"#).as_deref(),
-            Some("20091025")
-        );
-        assert_eq!(
-            upload_date_from_html(r#"{"publishDate":"2024-01-02"}"#).as_deref(),
-            Some("20240102")
-        );
-        assert_eq!(upload_date_from_html("<html></html>"), None);
+    fn tv_downgraded_uses_tcl_playback_context() {
+        assert!(ClientKind::TvDowngraded.uses_playback_context());
+        assert!(ClientKind::TvDowngraded.requires_tcl_player());
+        assert!(ClientKind::TvSamsung.uses_playback_context());
+        assert!(!ClientKind::TvSamsung.requires_tcl_player());
+        assert!(!ClientKind::VisionOs.uses_playback_context());
+        assert!(!ClientKind::IosProducer.uses_playback_context());
     }
 }

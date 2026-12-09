@@ -615,10 +615,10 @@ fn format_matches_video_kind(format: &Format, component: &Component) -> bool {
     }
 }
 
-/// Pick the best audio stream: playable URLs first, then the default track,
-/// then audio-only over muxed, then Opus, then bitrate. HLS manifests are
-/// excluded from the first pass because callers cannot seek in them like a
-/// regular media URL.
+/// Pick the best audio stream with one ordering: playable direct URLs first,
+/// then non-HLS before HLS, then default track, audio-only over muxed, Opus,
+/// and finally bitrate. HLS manifests rank below regular URLs because callers
+/// cannot seek in them like a direct media URL.
 pub fn best_audio(info: &VideoInfo) -> Option<&Format> {
     let rate = |format: &Format| {
         format
@@ -626,39 +626,20 @@ pub fn best_audio(info: &VideoInfo) -> Option<&Format> {
             .filter(|rate| *rate > 0)
             .unwrap_or(format.bitrate)
     };
-    let key = |format: &Format| {
-        (
-            u8::from(format.audio_is_default),
-            u8::from(!format.has_video),
-            u8::from(is_opus(format)),
-            rate(format),
-        )
-    };
     info.formats
         .iter()
-        .filter(|format| {
-            format.has_audio && !format.is_hls && !format.url.is_empty() && !format.needs_challenge
-        })
-        .max_by_key(|format| key(format))
-        .or_else(|| {
-            info.formats
-                .iter()
-                .filter(|format| {
-                    format.has_audio && !format.url.is_empty() && !format.needs_challenge
-                })
-                .max_by_key(|format| key(format))
-        })
-        .or_else(|| {
-            info.formats
-                .iter()
-                .filter(|format| format.has_audio && !format.is_hls && !format.needs_challenge)
-                .max_by_key(|format| key(format))
-        })
-        .or_else(|| {
-            info.formats
-                .iter()
-                .filter(|format| format.has_audio)
-                .max_by_key(|format| key(format))
+        .filter(|format| format.has_audio)
+        .max_by_key(|format| {
+            let playable = !format.url.is_empty() && !format.needs_challenge;
+            (
+                u8::from(playable),
+                u8::from(!format.is_hls),
+                u8::from(!format.needs_challenge),
+                u8::from(format.audio_is_default),
+                u8::from(!format.has_video),
+                u8::from(is_opus(format)),
+                rate(format),
+            )
         })
 }
 

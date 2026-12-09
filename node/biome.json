@@ -1,9 +1,10 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
   "files": {
     "includes": [
       "index.js",
       "bench/**/*.ts",
+      "scripts/**/*.mjs",
       "test/**/*.ts",
       "solver/index.js",
       "solver/pool.js",

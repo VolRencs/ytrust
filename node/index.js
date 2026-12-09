@@ -485,6 +485,7 @@ function formatKey(format) {
 
 function audioKey(format) {
   return [
+    format.protocol === "m3u8_native" ? 0 : 1,
     format.audio_track?.audio_is_default ? 1 : 0,
     format.vcodec === "none" ? 1 : 0,
     isOpus(format) ? 1 : 0,

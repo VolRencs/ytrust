@@ -29,7 +29,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -87,7 +87,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
@@ -159,7 +159,7 @@ jobs:
 
       - uses: pnpm/action-setup@v6
         with:
-          version: 12.21.0
+          version: 12.28.0
 
       - uses: actions/setup-node@v7
         with:
@@ -169,7 +169,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -193,6 +193,10 @@ jobs:
         run: |
           file ytrust.linux-x64-gnu.node
           node -e 'const { version } = require("./native.cjs"); console.log("native addon", version())'
+
+      - name: Check solver bundle
+        working-directory: node
+        run: pnpm check:solver
 
       - name: Typecheck
         working-directory: node

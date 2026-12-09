@@ -1,8 +1,8 @@
 {
   "name": "ytrust",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "private": true,
-  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0",
+  "packageManager": "pnpm@12.28.0+sha512.1dbe73bc3b975a92803cb58b5e65e761ac22e60990e6bc5b5d89b73df616eec74aaee5f83290ddd628fec2988fe869fbfb88117f68a2c86c5d125bdab7321369",
   "description": "Native ytrust bindings for Node.js",
   "license": "GPL-3.0-only",
   "repository": {
@@ -40,8 +40,8 @@
     "solver/index.js",
     "solver/pool.js",
     "solver/worker.js",
-    "solver/lib.min.js",
-    "solver/core.min.js",
+    "solver/solver.min.js",
+    "solver/manifest.json",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
@@ -67,19 +67,24 @@
   "scripts": {
     "build": "napi build --platform --profile napi --strip --js native.cjs --dts native.d.ts",
     "build:debug": "napi build --platform --js native.cjs --dts native.d.ts",
+    "build:solver": "node scripts/build-solver.mjs",
+    "check:solver": "node scripts/build-solver.mjs --check",
     "test": "node --test test/*.test.ts",
     "test:integration": "YTRUST_INTEGRATION=1 node --test test/*.test.ts",
     "bench": "node bench/resolve.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && pnpm typecheck && pnpm lint && pnpm test",
-    "prepack": "pnpm build"
+    "check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && pnpm typecheck && pnpm lint && pnpm check:solver && pnpm test",
+    "prepack": "pnpm check:solver && pnpm build"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.8",
-    "@napi-rs/cli": "^3.10.12",
-    "@types/node": "^26.6.6",
+    "@biomejs/biome": "^2.6.10",
+    "@napi-rs/cli": "^3.12.0",
+    "@types/node": "^26.6.11",
+    "astring": "1.9.0",
+    "esbuild": "0.28.2",
+    "meriyah": "7.4.5",
     "typescript": "^7.0.2"
   }
 }

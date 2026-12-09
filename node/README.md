@@ -36,15 +36,16 @@ signature/`n` challenge is unresolved). `playable: true` means the URL is
 challenge-free, not that YouTube's CDN edge has warmed up yet. Downloaders
 should retry `403` for a few seconds (for ffmpeg use
 `-reconnect_on_http_error 403`), or `resolveAudio(..., { ensurePlayable: true })`
-will do it for you. Ciphered formats are solved with
-yt-dlp's EJS bundle in a bounded worker pool, and player JS is fetched through
-the same proxy/timeout/cookies configuration as the API requests. This keeps
-challenge solving off the Node event loop. The player JS source is prefetched
-while the player API request is in flight, its cache deduplicates concurrent
+will do it for you. Ciphered formats are solved with ytrust's own build of the
+yt-dlp EJS 0.9.0 bundle (single self-contained file, meriyah 7.4.5, astring
+1.9.0) in a bounded worker pool, and player JS is fetched through the same
+proxy/timeout/cookies configuration as the API requests. This keeps challenge
+solving off the Node event loop. The player JS cache deduplicates concurrent
 fetches, and the preprocessed EJS player is reused across videos, so subsequent
 resolves skip most of the solver warm-up cost. Signature timestamps come from
 the watch page's `ytcfg`; the multi-megabyte player JS is downloaded only for
-challenge solving or a narrow page-reload retry.
+challenge solving or a narrow page-reload retry. `tv_downgraded` uses the
+`tcl` player variant with an 8-digit signature timestamp.
 
 ## Browser cookies
 
@@ -58,6 +59,8 @@ newer Windows app-bound encryption) are skipped with a warning; export a
 ```bash
 pnpm install
 pnpm build
+pnpm build:solver       # regenerate solver/solver.min.js from vendor/ejs
+pnpm check:solver       # verify the committed bundle and manifest
 pnpm test
 pnpm test:integration   # network tests; set YTRUST_COOKIES to run the ciphered-format case
 pnpm lint               # Biome

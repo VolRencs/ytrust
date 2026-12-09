@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.6.0
+
+### Changed
+
+- Updated direct dependencies to their latest releases: `clap` 4.6.10,
+  `serde` 1.0.230, `serde_json` 1.0.157, `sha2` 0.11.3, `url` 2.5.9,
+  `napi` 3.17.0, `napi-derive` 3.8.0, `napi-build` 2.7.0. Transitive crates
+  were refreshed with `cargo update`; the toolchain is Rust 1.100.1 and pnpm
+  is 12.28.0.
+- Node.js 26+ is now the only supported runtime for the CLI solver and the
+  native module. Older runtimes are rejected.
+- Replaced the vendored EJS 0.8.0 assets with a ytrust build of yt-dlp/ejs
+  0.9.0: one self-contained `solver.min.js` (meriyah 7.4.5, astring 1.9.0)
+  exposing a direct `jsc()` global, with a versioned manifest and SHA-256.
+  The separate `lib.min.js`/`core.min.js` files and the 0.9 `require` shim are
+  gone.
+- `tcl` player variants are used as-is; the `*_tcl`/`*_tcc` → `*_vflset`
+  rewrite was removed. Signature timestamps now accept 5–8 digits instead of
+  truncating to 6.
+- Added the `tv_downgraded` authenticated TV fallback (Cobalt UA, `tcl`
+  player, 8-digit STS) and the `ios_producer` made-for-kids fallback.
+- Removed the general `web_embedded` fallback, its dead client context, and
+  the `WEB_EMBEDDED_*` constants. It now shares the web PO-token policy and no
+  longer works without a token.
+- Removed speculative player JS prefetching, the `JS_URL`/`VISITOR_DATA`
+  legacy config variants, the redundant signature timestamp cache check, and
+  the unresolved `partial` response fallback.
+- `best_audio()` now uses a single ordering instead of four fallback passes.
+- `tokio` uses explicit features instead of `full`; `clap` and
+  `tracing-subscriber` are optional CLI-only dependencies, so the Node addon
+  no longer compiles them.
+
+### Fixed
+
+- `tv_downgraded` resolves no longer mix a 5-digit Samsung STS with a `tcl`
+  player, which produced different `n`/`sig` results.
+- EJS solver loading no longer depends on the 0.8 bundle shape
+  (`lib`/`jsc`), which broke with 0.9.0's esbuild output.
+
 ## 1.5.1
 
 ### Changed

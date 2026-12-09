@@ -145,7 +145,6 @@ async fn run(mut cli: Cli, events: Option<EventSink>) -> Result<RunReport> {
         timeout,
         prefer_jsless: cli.prefer_jsless() || metadata_only,
         resolve_player_js: solve_needed && !cli.prefer_jsless(),
-        prefetch_player_source: solve_needed && !cli.prefer_jsless(),
     };
     let retries = cli.fragment_retries.unwrap_or(cli.retries);
     let downloader = Downloader::new(DownloadConfig {
@@ -1462,7 +1461,7 @@ fn challenge_context(error: YtrustError, report: Option<&SolveReport>) -> Ytrust
         return YtrustError::coded(
             ErrorCode::ChallengeFailed,
             format!(
-                "ciphered formats need a JavaScript runtime; install Node.js 20+ or pass --js-runtimes ({error})"
+                "ciphered formats need a JavaScript runtime; install Node.js 26+ or pass --js-runtimes ({error})"
             ),
         );
     }

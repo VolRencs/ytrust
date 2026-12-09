@@ -1,0 +1,9 @@
+{
+  "solver": "ytrust-ejs",
+  "ejs": "0.9.0",
+  "meriyah": "7.4.5",
+  "astring": "1.9.0",
+  "esbuild": "0.28.2",
+  "sha256": "994b29689c1f391f19063add0114697a215bdda376bb17d5b9ecd98cc2c10ea1",
+  "bytes": 152766
+}

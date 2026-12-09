@@ -4,8 +4,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const lib = readFileSync(join(here, "lib.min.js"), "utf8");
-const core = readFileSync(join(here, "core.min.js"), "utf8");
+const solver = readFileSync(join(here, "solver.min.js"), "utf8");
 
 const SOLVE_TIMEOUT_MS = 30_000;
 
@@ -13,15 +12,32 @@ let context;
 
 function solverContext() {
   if (context) return context;
-  context = vm.createContext({});
-  vm.runInContext(lib, context, { filename: "yt.solver.lib.js" });
-  vm.runInContext("Object.assign(globalThis, lib);", context);
-  vm.runInContext(core, context, { filename: "yt.solver.core.js" });
+  // `vm` contexts do not inherit Node globals. meriyah 7 uses structuredClone,
+  // and player code may touch common web globals, so expose the Node 26
+  // implementations before loading the bundle.
+  context = vm.createContext({
+    structuredClone,
+    TextEncoder,
+    TextDecoder,
+    URL,
+    URLSearchParams,
+    atob,
+    btoa,
+    crypto: globalThis.crypto,
+    performance,
+    console,
+  });
+  // The ytrust EJS bundle is self-contained and exposes `jsc` as a callable
+  // global, so no `require` shim or lib/core split is needed.
+  vm.runInContext(solver, context, { filename: "yt.solver.js" });
+  if (typeof context.jsc !== "function") {
+    throw new Error("challenge solver did not expose jsc()");
+  }
   return context;
 }
 
 /**
- * Solve YouTube `n`/`sig` challenges with yt-dlp's EJS bundle.
+ * Solve YouTube `n`/`sig` challenges with the bundled ytrust EJS solver.
  * `requests` is [{ type: "n" | "sig", challenges: string[] }].
  *
  * The player source is passed as a VM global instead of being interpolated

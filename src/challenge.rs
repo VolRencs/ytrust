@@ -20,8 +20,7 @@ use crate::youtube::{self, Format, VideoInfo};
 const SOLVER_TIMEOUT: Duration = Duration::from_secs(30);
 const SOLVER_SERVER: &str = include_str!("../node/solver/server.js");
 const SOLVER_INDEX: &str = include_str!("../node/solver/index.js");
-const SOLVER_LIB: &str = include_str!("../node/solver/lib.min.js");
-const SOLVER_CORE: &str = include_str!("../node/solver/core.min.js");
+const SOLVER_BUNDLE: &str = include_str!("../node/solver/solver.min.js");
 
 #[derive(Default, Debug)]
 pub struct SolveReport {
@@ -124,7 +123,7 @@ impl ChallengeSolver {
             if runtime.is_none() {
                 return Err(YtrustError::coded(
                     ErrorCode::InvalidInput,
-                    "no usable JavaScript runtime found; install Node.js 20+ or pass --js-runtimes node:<path>",
+                    "no usable JavaScript runtime found; install Node.js 26+ or pass --js-runtimes node:<path>",
                 ));
             }
             let _ = solver.runtime.set(runtime);
@@ -221,7 +220,7 @@ impl ChallengeSolver {
         }
         let Some(runtime) = self.runtime().await else {
             report.runtime_missing = true;
-            warn!("ciphered formats require a JavaScript runtime (Node.js 20+)");
+            warn!("ciphered formats require a JavaScript runtime (Node.js 26+)");
             return Ok(report);
         };
 
@@ -598,7 +597,7 @@ async fn probe_runtime(raw: &str) -> Option<String> {
         .split('.')
         .next()
         .and_then(|major| major.parse::<u32>().ok())?;
-    (major >= 20).then(|| command.to_string())
+    (major >= 26).then(|| command.to_string())
 }
 
 impl ChallengeSolver {
@@ -720,8 +719,7 @@ fn solver_dir() -> std::result::Result<PathBuf, String> {
             ("package.json", "{\"type\":\"module\"}"),
             ("server.js", SOLVER_SERVER),
             ("index.js", SOLVER_INDEX),
-            ("lib.min.js", SOLVER_LIB),
-            ("core.min.js", SOLVER_CORE),
+            ("solver.min.js", SOLVER_BUNDLE),
         ] {
             std::fs::write(dir.path().join(name), contents)
                 .map_err(|error| format!("could not write {name}: {error}"))?;

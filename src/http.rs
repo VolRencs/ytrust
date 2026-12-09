@@ -37,12 +37,6 @@ pub struct RequestConfig {
     /// Metadata-only runs can disable this to avoid fetching the watch page
     /// solely to discover the player JS URL.
     pub resolve_player_js: bool,
-    /// Start downloading the player JS source as soon as its URL is known so
-    /// the fetch overlaps the player API request.
-    ///
-    /// Only meaningful together with `resolve_player_js`; callers should
-    /// enable it when challenge solving is expected. It defaults to `false`.
-    pub prefetch_player_source: bool,
 }
 
 impl RequestConfig {
@@ -67,7 +61,6 @@ impl Default for RequestConfig {
             timeout: DEFAULT_TIMEOUT_SECS,
             prefer_jsless: false,
             resolve_player_js: true,
-            prefetch_player_source: false,
         }
     }
 }

@@ -1,7 +1,47 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
-import { solveWithContext } from "../solver/index.js";
+import { solve, solveWithContext } from "../solver/index.js";
+
+test("bundled solver exposes a callable jsc global", () => {
+  assert.throws(
+    () => solve("not a player", [{ type: "n", challenges: ["abc"] }]),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      assert.doesNotMatch(message, /Dynamic require|jsc is not a function|did not expose jsc/);
+      return true;
+    },
+  );
+});
+
+test("bundled solver manifest matches solver.min.js", async () => {
+  const directory = new URL("../solver/", import.meta.url);
+  const [bundle, manifest] = await Promise.all([
+    readFile(new URL("solver.min.js", directory)),
+    readFile(new URL("manifest.json", directory), "utf8"),
+  ]);
+  const parsed = JSON.parse(manifest) as { sha256?: string; ejs?: string; meriyah?: string };
+  assert.equal(parsed.ejs, "0.9.0");
+  assert.equal(parsed.meriyah, "7.4.5");
+  assert.equal(createHash("sha256").update(bundle).digest("hex"), parsed.sha256);
+});
+
+test("bundled solver solves a live tcl player", { skip: process.env.YTRUST_INTEGRATION !== "1" }, async () => {
+  const native = createRequire(import.meta.url)("../native.cjs");
+  const playerUrl = await native.playerJsUrl("dQw4w9WgXcQ");
+  const player = await native.fetchPlayerJs(playerUrl);
+  const output = solve(player, [
+    { type: "sig", challenges: ["test"] },
+    { type: "n", challenges: ["test"] },
+  ]);
+  assert.equal(output.type, "result");
+  assert.equal(output.responses?.length, 2);
+  assert.equal(output.responses?.[0]?.type, "result");
+  assert.equal(output.responses?.[1]?.type, "result");
+});
 
 test("challenge solver passes a structured input object to jsc", () => {
   const ctx = vm.createContext({});

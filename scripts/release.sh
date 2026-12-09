@@ -31,7 +31,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 (cd node && pnpm install --frozen-lockfile && pnpm build && pnpm check)
 
-git add Cargo.toml Cargo.lock node/Cargo.toml node/package.json node/pnpm-lock.yaml node/LICENSE
+git add -A
 git commit -m "Release v$version"
 git tag "v$version"
 git push origin main
