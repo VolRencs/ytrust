@@ -1064,12 +1064,6 @@ async fn write_extras(
         .unwrap_or(&cli.sub_format)
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    if format != "vtt" && format != "srt" {
-        return Err(YtrustError::coded(
-            ErrorCode::InvalidInput,
-            "--sub-format/--convert-subs supports vtt or srt",
-        ));
-    }
 
     let mut used = std::collections::BTreeMap::new();
     for (track, is_auto) in tracks {

@@ -25,7 +25,6 @@ const SOLVER_BUNDLE: &str = include_str!("../node/solver/solver.min.js");
 
 #[derive(Default, Debug)]
 pub struct SolveReport {
-    pub attempted: bool,
     pub runtime_missing: bool,
     pub unresolved: usize,
     pub error: Option<String>,
@@ -434,7 +433,6 @@ impl ChallengeSolver {
                     }
                 }
             };
-            report.attempted = true;
             match self
                 .run_solver(
                     runtime,
@@ -519,7 +517,7 @@ impl ChallengeSolver {
     }
 }
 
-pub fn needs_challenges(info: &VideoInfo) -> bool {
+fn needs_challenges(info: &VideoInfo) -> bool {
     info.formats.iter().any(Format::needs_challenge)
 }
 

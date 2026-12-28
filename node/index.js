@@ -27,12 +27,12 @@ function requireNative() {
 const ERROR_CODES = [
   ["NATIVE_LOAD", /native addon is unavailable|Cannot find native binding|Failed to load native binding/i],
   ["AGE_RESTRICTED", /age.?restricted|confirm your age/i],
-  ["BOTCHECK", /confirm you.?re not a bot|sign in to confirm you.?re not a bot|requires login|login required/i],
+  ["BOTCHECK", /confirm you.?re not a bot|requires login|login required/i],
   ["PRIVATE", /private video|video is private/i],
   ["FORMAT_NOT_FOUND", /format not available|no format matched/i],
   [
     "UNAVAILABLE",
-    /unavailable|does not exist|removed|terminated|isn['’]?t available|is not available|not available|members[- ]only|channel's members/i,
+    /unavailable|does not exist|removed|terminated|isn['’]?t available|not available|members[- ]only|channel's members/i,
   ],
   ["CHALLENGE_FAILED", /challenge|player js|cipher/i],
   ["FFMPEG", /ffmpeg/i],

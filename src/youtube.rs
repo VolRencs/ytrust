@@ -308,7 +308,7 @@ pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<Video
                     watch_metadata,
                     player_js_url: known_player_url,
                 } = fetched;
-                match parse_video_info(video_id, response, client_kind, None) {
+                match parse_video_info(video_id, response, client_kind) {
                     Ok(mut info) if !info.formats.is_empty() => {
                         if let Some(watch) = watch_metadata {
                             merge_watch_metadata(&mut info, watch);
@@ -926,7 +926,7 @@ pub async fn fetch_playlist(
         if entries.len() >= limit_usize {
             break;
         }
-        continuation = page_continuation.or_else(|| find_continuation_token(&response));
+        continuation = page_continuation;
         if continuation.is_none() {
             break;
         }
@@ -1256,7 +1256,7 @@ pub async fn fetch_search(query: &str, limit: u64, config: &RequestConfig) -> Re
         if entries.len() >= limit_usize {
             break;
         }
-        continuation = page_continuation.or_else(|| find_continuation_token(&response));
+        continuation = page_continuation;
         if continuation.is_none() {
             break;
         }
@@ -1854,7 +1854,7 @@ where
 
 fn playability_code(reason: &str) -> ErrorCode {
     let reason = reason.to_ascii_lowercase();
-    if reason.contains("not a bot") || reason.contains("confirm you're not a bot") {
+    if reason.contains("not a bot") {
         ErrorCode::BotCheck
     } else if reason.contains("age-restricted")
         || reason.contains("age restricted")
@@ -1868,7 +1868,6 @@ fn playability_code(reason: &str) -> ErrorCode {
         || reason.contains("removed")
         || reason.contains("terminated")
         || reason.contains("isn't available")
-        || reason.contains("is not available")
         || reason.contains("not available")
         || reason.contains("members-only")
         || reason.contains("members only")
@@ -1886,7 +1885,6 @@ fn parse_video_info(
     requested_id: &str,
     response: PlayerResponse,
     client_kind: ClientKind,
-    player_js_url: Option<String>,
 ) -> Result<VideoInfo> {
     if let Some(status) = &response.playability_status {
         tracing::debug!(
@@ -2040,7 +2038,7 @@ fn parse_video_info(
         automatic_captions,
         formats,
         hls_manifest_url,
-        player_js_url,
+        player_js_url: None,
     })
 }
 
@@ -2429,36 +2427,6 @@ fn parse_thumbnail_array(items: &[Value]) -> Vec<Thumbnail> {
 
 fn parse_duration_text(value: &str) -> Option<u64> {
     parse_time_text(value).filter(|seconds| *seconds > 0)
-}
-
-fn find_continuation_token(value: &Value) -> Option<String> {
-    find_continuation_token_in(value, false)
-}
-
-fn find_continuation_token_in(value: &Value, active: bool) -> Option<String> {
-    match value {
-        Value::Object(map) => {
-            let active = active || map.keys().any(|key| is_continuation_container(key));
-            if active
-                && let Some(token) = map
-                    .get("continuationCommand")
-                    .and_then(|command| command.get("token"))
-                    .and_then(Value::as_str)
-            {
-                return Some(token.to_string());
-            }
-            for child in map.values() {
-                if let Some(token) = find_continuation_token_in(child, active) {
-                    return Some(token);
-                }
-            }
-            None
-        }
-        Value::Array(items) => items
-            .iter()
-            .find_map(|child| find_continuation_token_in(child, active)),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -2928,7 +2896,18 @@ mod tests {
                 }
             }
         });
-        assert_eq!(find_continuation_token(&response).as_deref(), Some("right"));
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut continuation = None;
+        collect_playlist_page(
+            &response,
+            &mut entries,
+            &mut seen,
+            10,
+            &mut continuation,
+            false,
+        );
+        assert_eq!(continuation.as_deref(), Some("right"));
     }
 
     #[test]

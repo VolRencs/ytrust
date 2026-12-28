@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.2
+
+### Changed
+
+- Code cleanup: removed the unused `SolveReport::attempted` field, the
+  redundant playlist continuation fallback traversal, duplicate subtitle
+  format validation, an always-`None` `parse_video_info` argument,
+  unreachable browser-cookie branches, and dead HTTP error-body buffering.
+  Simplified cookie database snapshot ownership and deduplicated error
+  classification patterns.
+
 ## 1.7.1
 
 ### Added

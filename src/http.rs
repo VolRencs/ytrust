@@ -18,7 +18,6 @@ use crate::util::unix_time;
 pub(crate) const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PLAYER_JS_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 64 * 1024 * 1024;
-const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
 const CLIENT_CACHE_CAPACITY: usize = 4;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
@@ -332,19 +331,20 @@ async fn send_text(
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
             .map(|seconds| Duration::from_secs(seconds).min(MAX_RETRY_AFTER));
-        let strict = status.is_success();
-        let limit = if strict { limit } else { MAX_ERROR_BODY_BYTES };
-        let text = read_body(response, limit, strict).await?;
+        if !status.is_success() {
+            // Error bodies are not surfaced to callers; avoid downloading them.
+            return Ok((status, retry_after, String::new()));
+        }
+        let text = read_body(response, limit).await?;
         Ok((status, retry_after, text))
     })
     .await
     .map_err(|_| YtrustError::coded(ErrorCode::Timeout, "YouTube request timed out"))?
 }
 
-async fn read_body(response: reqwest::Response, limit: usize, strict: bool) -> Result<String> {
+async fn read_body(response: reqwest::Response, limit: usize) -> Result<String> {
     if let Some(length) = response.content_length()
         && length > limit as u64
-        && strict
     {
         return Err(YtrustError::coded(
             ErrorCode::InvalidResponse,
@@ -357,25 +357,15 @@ async fn read_body(response: reqwest::Response, limit: usize, strict: bool) -> R
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         if body.len() + chunk.len() > limit {
-            if strict {
-                return Err(YtrustError::coded(
-                    ErrorCode::InvalidResponse,
-                    format!("response exceeded {limit} bytes"),
-                ));
-            }
-            let remaining = limit.saturating_sub(body.len());
-            body.extend_from_slice(&chunk[..remaining]);
-            break;
+            return Err(YtrustError::coded(
+                ErrorCode::InvalidResponse,
+                format!("response exceeded {limit} bytes"),
+            ));
         }
         body.extend_from_slice(&chunk);
     }
-    if strict {
-        String::from_utf8(body).map_err(|_| {
-            YtrustError::coded(ErrorCode::InvalidResponse, "response was not valid UTF-8")
-        })
-    } else {
-        Ok(String::from_utf8_lossy_owned(body))
-    }
+    String::from_utf8(body)
+        .map_err(|_| YtrustError::coded(ErrorCode::InvalidResponse, "response was not valid UTF-8"))
 }
 
 fn retryable_status(status: StatusCode) -> bool {

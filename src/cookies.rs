@@ -306,38 +306,26 @@ fn load_browser(spec: &str) -> Result<CookieJar> {
     };
 
     let Some(profile) = profile else {
-        return match browser.as_str() {
-            "firefox" => {
-                let path = find_firefox_profile()?;
-                load_firefox(&path)
-            }
-            "chrome" | "chromium" | "brave" | "edge" | "vivaldi" | "opera" => {
-                let path = find_chromium_profile(&browser)?;
-                load_chromium(&path)
-            }
-            other => Err(unsupported_browser(other)),
+        return if browser == "firefox" {
+            let path = find_firefox_profile()?;
+            load_firefox(&path)
+        } else {
+            let path = find_chromium_profile(&browser)?;
+            load_chromium(&path)
         };
     };
 
     let path = PathBuf::from(&profile);
-    if path.exists()
-        || profile.contains('/')
-        || profile.contains('\\')
-        || Path::new(&profile).is_absolute()
-    {
+    if path.exists() || looks_like_path(&profile) {
         return load_from_path(&path);
     }
 
-    match browser.as_str() {
-        "firefox" => {
-            let path = find_firefox_profile_named(&profile)?;
-            load_firefox(&path)
-        }
-        "chrome" | "chromium" | "brave" | "edge" | "vivaldi" | "opera" => {
-            let path = find_chromium_profile_named(&browser, &profile)?;
-            load_chromium(&path)
-        }
-        other => Err(unsupported_browser(other)),
+    if browser == "firefox" {
+        let path = find_firefox_profile_named(&profile)?;
+        load_firefox(&path)
+    } else {
+        let path = find_chromium_profile_named(&browser, &profile)?;
+        load_chromium(&path)
     }
 }
 
@@ -413,7 +401,7 @@ fn load_firefox_db(path: &Path) -> Result<CookieJar> {
     Ok(jar)
 }
 
-fn open_firefox_db(path: &Path) -> Result<(Connection, Option<tempfile::TempDir>)> {
+fn open_firefox_db(path: &Path) -> Result<(Connection, tempfile::TempDir)> {
     // Firefox usually keeps the live database locked, so always read a snapshot.
     let temp = tempfile::tempdir()?;
     let snapshot = temp.path().join("cookies.sqlite");
@@ -426,7 +414,7 @@ fn open_firefox_db(path: &Path) -> Result<(Connection, Option<tempfile::TempDir>
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(&snapshot, flags)?;
-    Ok((connection, Some(temp)))
+    Ok((connection, temp))
 }
 
 fn find_firefox_profile() -> Result<PathBuf> {
@@ -786,7 +774,7 @@ fn load_chromium_db(path: &Path) -> Result<CookieJar> {
     Ok(jar)
 }
 
-fn open_chromium_db(path: &Path) -> Result<(Connection, Option<tempfile::TempDir>)> {
+fn open_chromium_db(path: &Path) -> Result<(Connection, tempfile::TempDir)> {
     let temp = tempfile::tempdir()?;
     let snapshot = temp.path().join("Cookies");
     std::fs::copy(path, &snapshot)?;
@@ -798,7 +786,7 @@ fn open_chromium_db(path: &Path) -> Result<(Connection, Option<tempfile::TempDir
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(&snapshot, flags)?;
-    Ok((connection, Some(temp)))
+    Ok((connection, temp))
 }
 
 fn decrypt_chromium_cookie(encrypted: &[u8], host: &str) -> Option<String> {
