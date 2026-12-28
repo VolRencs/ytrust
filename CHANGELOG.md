@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.7.1
+
+### Added
+
+- Persistent preprocessed-player cache shared by the CLI and Node module,
+  stored under the platform cache directory (`ytrust/player-cache`) and keyed
+  by the exact player URL plus the solver bundle hash. Repeated resolves skip
+  fetching and preprocessing the multi-megabyte player JS (cache keeps up to 8
+  entries per solver version, 64 MiB max per entry). `YTRUST_NO_PLAYER_CACHE=1`
+  disables it; `YTRUST_PLAYER_CACHE_DIR` overrides the cache root.
+- Player JS variant override for player id `75013312`, matching yt-dlp
+  2026.12.12 (`tv-player-ias-tcl`).
+
+### Fixed
+
+- Format parsing now accepts numeric fields (`itag`, bitrates, dimensions,
+  fps) encoded as JSON strings, mirroring yt-dlp's numeric-string handling
+  fixes and preventing those formats from being dropped.
+
+- Restored the `ytcfg`-selected player JS URL for `tv_samsung` (removed the
+  forced `player_ias_tcl` rewrite introduced in 1.7.0). YouTube already
+  returns the matching `player_es6_tcl` variant for TVHTML5; forcing the
+  larger variant grew the solver input by ~0.4 MB and slowed full `-J`
+  resolves by about 1 second. `tv_downgraded` keeps the `tcl` variant and
+  8-digit STS behavior. Player JS/STS fallback and cache invalidation fixes
+  from 1.7.0 remain.
+
 ## 1.7.0
 
 ### Changed

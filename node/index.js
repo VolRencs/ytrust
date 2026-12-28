@@ -1,4 +1,9 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 const require = createRequire(import.meta.url);
 
@@ -161,6 +166,130 @@ const INFLIGHT_SOLVES = new Map();
 const UNRESOLVED_FORMATS = new WeakSet();
 const PLAYER_JS_CACHE_LIMIT = 4;
 const CHALLENGE_CACHE_LIMIT = 1024;
+const PREPROCESSED_DISK_ENTRIES = 8;
+const PREPROCESSED_DISK_MAX_BYTES = 64 * 1024 * 1024;
+
+const PREPROCESSED_CACHE_VERSION = (() => {
+  try {
+    const manifest = JSON.parse(readFileSync(new URL("./solver/manifest.json", import.meta.url), "utf8"));
+    const hash = typeof manifest.sha256 === "string" ? manifest.sha256.slice(0, 16) : "";
+    return /^[0-9a-f]{16}$/.test(hash) ? hash : null;
+  } catch {
+    return null;
+  }
+})();
+
+let playerCacheRoot;
+function preprocessedCacheRoot() {
+  if (playerCacheRoot !== undefined) return playerCacheRoot;
+  const disabled = /^(?:1|true|yes|on)$/i.test((process.env.YTRUST_NO_PLAYER_CACHE ?? "").trim());
+  if (!PREPROCESSED_CACHE_VERSION || disabled) {
+    playerCacheRoot = null;
+    return playerCacheRoot;
+  }
+  let base = process.env.YTRUST_PLAYER_CACHE_DIR?.trim();
+  if (!base) {
+    const xdg = process.env.XDG_CACHE_HOME?.trim();
+    if (xdg) base = xdg;
+    else if (process.platform === "win32")
+      base = process.env.LOCALAPPDATA?.trim() || join(homedir(), "AppData", "Local");
+    else if (process.platform === "darwin") base = join(homedir(), "Library", "Caches");
+    else base = join(homedir(), ".cache");
+    base = join(base, "ytrust", "player-cache");
+  }
+  playerCacheRoot = join(base, PREPROCESSED_CACHE_VERSION);
+  return playerCacheRoot;
+}
+
+function preprocessedCacheFile(playerUrl) {
+  const root = preprocessedCacheRoot();
+  if (!root) return null;
+  return join(root, `${createHash("sha256").update(playerUrl).digest("hex")}.preprocessed`);
+}
+
+async function loadPreprocessedFromDisk(playerUrl) {
+  const file = preprocessedCacheFile(playerUrl);
+  if (!file) return null;
+  try {
+    const info = await stat(file);
+    if (!info.isFile() || info.size === 0 || info.size > PREPROCESSED_DISK_MAX_BYTES) return null;
+    const value = await readFile(file, "utf8");
+    return value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function prunePreprocessedCache(dir, keep) {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".preprocessed")) continue;
+    const full = join(dir, entry.name);
+    try {
+      const info = await stat(full);
+      files.push({ full, mtime: info.mtimeMs });
+    } catch {
+      // A concurrent process may have removed it.
+    }
+  }
+  if (files.length <= PREPROCESSED_DISK_ENTRIES) return;
+  files.sort((a, b) => a.mtime - b.mtime);
+  let remaining = files.length;
+  for (const file of files) {
+    if (remaining <= PREPROCESSED_DISK_ENTRIES) break;
+    if (file.full === keep) continue;
+    try {
+      await rm(file.full, { force: true });
+      remaining -= 1;
+    } catch {
+      // Best-effort cache cleanup.
+    }
+  }
+}
+
+async function savePreprocessedToDisk(playerUrl, value) {
+  const file = preprocessedCacheFile(playerUrl);
+  if (!file || typeof value !== "string" || value.length === 0) return;
+  if (Buffer.byteLength(value, "utf8") > PREPROCESSED_DISK_MAX_BYTES) return;
+  const dir = dirname(file);
+  const temp = join(dir, `.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(temp, value, "utf8");
+    try {
+      await rename(temp, file);
+    } catch {
+      await rm(file, { force: true });
+      await rename(temp, file);
+    }
+    await prunePreprocessedCache(dir, file);
+  } catch {
+    await rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+async function deletePreprocessedFromDisk(playerUrl) {
+  const file = preprocessedCacheFile(playerUrl);
+  if (file) await rm(file, { force: true }).catch(() => {});
+}
+
+async function preprocessedFor(playerUrl) {
+  if (!playerUrl) return undefined;
+  const cached = PREPROCESSED_PLAYER_CACHE.get(playerUrl);
+  if (cached) {
+    remember(PREPROCESSED_PLAYER_CACHE, playerUrl, cached, PLAYER_JS_CACHE_LIMIT);
+    return cached;
+  }
+  const fromDisk = await loadPreprocessedFromDisk(playerUrl);
+  if (fromDisk) remember(PREPROCESSED_PLAYER_CACHE, playerUrl, fromDisk, PLAYER_JS_CACHE_LIMIT);
+  return fromDisk ?? undefined;
+}
 
 function warn(message, error) {
   process.emitWarning(error ? `${message}: ${error.message}` : message, { code: "YTRUST_CHALLENGE" });
@@ -242,18 +371,21 @@ async function singleFlight(key, work) {
   return pending;
 }
 
-async function solveInWorker(player, requests, playerUrl, loadPlayer) {
-  const preprocessed = playerUrl ? PREPROCESSED_PLAYER_CACHE.get(playerUrl) : undefined;
+async function solveInWorker(player, requests, playerUrl, loadPlayer, preprocessed = undefined) {
   const { solve } = await import("./solver/pool.js");
   let output;
   let usedPreprocessed = false;
+  const cached = preprocessed ?? (playerUrl ? await preprocessedFor(playerUrl) : undefined);
 
-  if (preprocessed) {
+  if (cached) {
     try {
-      output = await solve("", requests, { preprocessed });
+      output = await solve("", requests, { preprocessed: cached });
       usedPreprocessed = true;
     } catch {
-      PREPROCESSED_PLAYER_CACHE.delete(playerUrl);
+      if (playerUrl) {
+        PREPROCESSED_PLAYER_CACHE.delete(playerUrl);
+        await deletePreprocessedFromDisk(playerUrl);
+      }
     }
   }
   if (!output) {
@@ -263,6 +395,7 @@ async function solveInWorker(player, requests, playerUrl, loadPlayer) {
 
   if (!usedPreprocessed && playerUrl && typeof output?.preprocessed_player === "string") {
     remember(PREPROCESSED_PLAYER_CACHE, playerUrl, output.preprocessed_player, PLAYER_JS_CACHE_LIMIT);
+    void savePreprocessedToDisk(playerUrl, output.preprocessed_player).catch(() => {});
     delete output.preprocessed_player;
   }
   return output;
@@ -348,11 +481,11 @@ async function applyChallenges(result, options, formats = collectFormats(result)
       const requests = [];
       if (sigChallenges.size) requests.push({ type: "sig", challenges: [...sigChallenges].sort() });
       if (nChallenges.size) requests.push({ type: "n", challenges: [...nChallenges].sort() });
-      const preprocessed = playerUrl ? PREPROCESSED_PLAYER_CACHE.get(playerUrl) : undefined;
+      const preprocessed = await preprocessedFor(playerUrl);
       const player = preprocessed ? "" : await playerSource(playerUrl, options);
       const key = `${playerUrl}\u0000${JSON.stringify(requests)}`;
       const output = await singleFlight(key, () =>
-        solveInWorker(player, requests, playerUrl, () => playerSource(playerUrl, options)),
+        solveInWorker(player, requests, playerUrl, () => playerSource(playerUrl, options), preprocessed),
       );
       const responses = Array.isArray(output?.responses) ? output.responses : [];
       const solved = responseData(responses, requests);

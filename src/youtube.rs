@@ -588,6 +588,12 @@ fn tcl_player_js_url(player_js_url: &str) -> Option<String> {
     if player_id.is_empty() {
         return None;
     }
+    if player_id == "75013312" {
+        // yt-dlp's default player_js_variant override: `75013312.001>tv_tcl`.
+        return Some(format!(
+            "https://www.youtube.com/s/player/{player_id}/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
+        ));
+    }
     Some(format!(
         "https://www.youtube.com/s/player/{player_id}/player_ias_tcl.vflset/en_US/base.js"
     ))
@@ -1507,14 +1513,7 @@ impl ClientKind {
         matches!(self, Self::TvSamsung | Self::TvDowngraded)
     }
 
-    /// TVHTML5 clients solve challenges with the `tcl` player variant and an
-    /// 8-digit signature timestamp, matching yt-dlp's `FORCE_STS_SUFFIX`.
-    fn uses_tcl_player(self) -> bool {
-        matches!(self, Self::TvSamsung | Self::TvDowngraded)
-    }
-
-    /// `tv_downgraded` has no ytcfg STS source, so it also reads the
-    /// signature timestamp from the tcl player JS before its API request.
+    /// `tv_downgraded` requires a `tcl` player with an 8-digit STS.
     fn requires_tcl_player(self) -> bool {
         matches!(self, Self::TvDowngraded)
     }
@@ -1583,35 +1582,28 @@ async fn fetch_player_response(
             .as_ref()
             .and_then(player_js_url_from_cfg)
             .or_else(cached_player_js_url);
-        player_js_url = match base_player_url.as_deref() {
-            Some(base) if client_kind.uses_tcl_player() => tcl_player_js_url(base)
-                .or_else(|| (!client_kind.requires_tcl_player()).then(|| base.to_string())),
-            Some(base) => Some(base.to_string()),
-            None => None,
+        player_js_url = if client_kind.requires_tcl_player() {
+            base_player_url.as_deref().and_then(tcl_player_js_url)
+        } else {
+            base_player_url
         };
         if let Some(player_url) = player_js_url.as_deref() {
-            remember_player_js_url(player_url);
-            let ytcfg_sts = if client_kind.requires_tcl_player() {
-                None
-            } else {
-                ytcfg
-                    .as_ref()
-                    .and_then(sts_from_ytcfg)
-                    .or_else(|| cached_sts(player_url))
-            };
-            let sts = match ytcfg_sts {
+            if !client_kind.requires_tcl_player() {
+                remember_player_js_url(player_url);
+            }
+            let sts = match ytcfg
+                .as_ref()
+                .filter(|_| !client_kind.requires_tcl_player())
+                .and_then(sts_from_ytcfg)
+                .or_else(|| cached_sts(player_url))
+            {
                 Some(value) => Some(value),
-                None => match cached_sts(player_url) {
-                    Some(value) => Some(value),
-                    None => match signature_timestamp_fresh(player_url, config).await {
-                        Ok(value) => Some(value),
-                        Err(error) => {
-                            tracing::debug!(
-                                "{client_kind:?} signature timestamp unavailable: {error}"
-                            );
-                            None
-                        }
-                    },
+                None => match signature_timestamp_fresh(player_url, config).await {
+                    Ok(value) => Some(value),
+                    Err(error) => {
+                        tracing::debug!("{client_kind:?} signature timestamp unavailable: {error}");
+                        None
+                    }
                 },
             };
             if let Some(sts) = sts {
@@ -1686,16 +1678,24 @@ struct StreamingData {
 
 #[derive(Debug, Deserialize)]
 struct RawFormat {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_u64")]
     itag: u64,
     url: Option<String>,
     #[serde(rename = "mimeType", default)]
     mime_type: String,
+    #[serde(default, deserialize_with = "deserialize_u64_opt")]
     bitrate: Option<u64>,
-    #[serde(rename = "averageBitrate")]
+    #[serde(
+        rename = "averageBitrate",
+        default,
+        deserialize_with = "deserialize_u64_opt"
+    )]
     average_bitrate: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_u64_opt")]
     width: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_u64_opt")]
     height: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_u64_opt")]
     fps: Option<u64>,
     #[serde(
         rename = "contentLength",
@@ -1843,6 +1843,13 @@ where
         Value::String(text) => text.trim().parse::<u64>().ok(),
         _ => None,
     }))
+}
+
+fn deserialize_u64<'de, D>(deserializer: D) -> std::result::Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_u64_opt(deserializer)?.unwrap_or(0))
 }
 
 fn playability_code(reason: &str) -> ErrorCode {
@@ -2672,6 +2679,15 @@ mod tests {
             tcl_player_js_url("https://www.youtube.com/watch?v=abc"),
             None
         );
+        assert_eq!(
+            tcl_player_js_url(
+                "https://www.youtube.com/s/player/75013312/player_ias.vflset/en_US/base.js"
+            )
+            .as_deref(),
+            Some(
+                "https://www.youtube.com/s/player/75013312/tv-player-ias-tcl.vflset/tv-player-ias-tcl.js"
+            )
+        );
     }
 
     #[test]
@@ -2814,6 +2830,30 @@ mod tests {
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(cached_sts(url), Some(19370));
         assert_eq!(retried.as_ref(), "var a={signatureTimestamp:19370};");
+    }
+
+    #[test]
+    fn parses_string_numeric_format_fields() {
+        let raw: RawFormat = serde_json::from_value(json!({
+            "itag": "137",
+            "url": "https://rr1.googlevideo.com/videoplayback?itag=137",
+            "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+            "avgBitrate": "123000",
+            "averageBitrate": "120000",
+            "bitrate": "130000",
+            "width": "1920",
+            "height": "1080",
+            "fps": "30",
+            "contentLength": "12345"
+        }))
+        .unwrap();
+        let format = parse_format(raw, ClientKind::TvSamsung, false).unwrap();
+        assert_eq!(format.itag, 137);
+        assert_eq!(format.width, Some(1920));
+        assert_eq!(format.height, Some(1080));
+        assert_eq!(format.fps, Some(30));
+        assert_eq!(format.bitrate, 120_000);
+        assert_eq!(format.content_length, Some(12345));
     }
 
     #[test]
@@ -3028,16 +3068,12 @@ mod tests {
     }
 
     #[test]
-    fn tv_clients_use_tcl_playback_context() {
+    fn tv_downgraded_uses_tcl_playback_context() {
         assert!(ClientKind::TvDowngraded.uses_playback_context());
-        assert!(ClientKind::TvDowngraded.uses_tcl_player());
         assert!(ClientKind::TvDowngraded.requires_tcl_player());
         assert!(ClientKind::TvSamsung.uses_playback_context());
-        assert!(ClientKind::TvSamsung.uses_tcl_player());
         assert!(!ClientKind::TvSamsung.requires_tcl_player());
         assert!(!ClientKind::VisionOs.uses_playback_context());
-        assert!(!ClientKind::VisionOs.uses_tcl_player());
         assert!(!ClientKind::IosProducer.uses_playback_context());
-        assert!(!ClientKind::IosProducer.uses_tcl_player());
     }
 }

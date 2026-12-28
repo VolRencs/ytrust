@@ -6,6 +6,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::OnceCell as AsyncOnceCell;
 use tracing::{debug, warn};
@@ -53,6 +54,145 @@ struct SolverCache {
 
 const SOLVER_CACHE_ENTRIES: usize = 1024;
 const PREPROCESSED_CACHE_ENTRIES: usize = 4;
+const PREPROCESSED_DISK_ENTRIES: usize = 8;
+const PREPROCESSED_DISK_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn solver_cache_version() -> &'static str {
+    static VERSION: LazyLock<String> = LazyLock::new(|| {
+        let digest = hex_digest(SOLVER_BUNDLE.as_bytes());
+        digest[..16].to_string()
+    });
+    &VERSION
+}
+
+fn preprocessed_cache_enabled() -> bool {
+    !std::env::var("YTRUST_NO_PLAYER_CACHE")
+        .ok()
+        .is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+fn preprocessed_cache_base() -> Option<PathBuf> {
+    if !preprocessed_cache_enabled() {
+        return None;
+    }
+    if let Ok(dir) = std::env::var("YTRUST_PLAYER_CACHE_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    dirs::cache_dir().map(|dir| dir.join("ytrust").join("player-cache"))
+}
+
+fn preprocessed_cache_path(player_url: &str) -> Option<PathBuf> {
+    let base = preprocessed_cache_base()?;
+    Some(base.join(solver_cache_version()).join(format!(
+        "{}.preprocessed",
+        hex_digest(player_url.as_bytes())
+    )))
+}
+
+fn read_preprocessed_file(path: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > PREPROCESSED_DISK_MAX_BYTES {
+        return None;
+    }
+    let value = std::fs::read_to_string(path).ok()?;
+    (!value.is_empty()).then_some(value)
+}
+
+fn prune_preprocessed_cache(dir: &Path, keep: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("preprocessed") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        files.push((modified, path));
+    }
+    if files.len() <= PREPROCESSED_DISK_ENTRIES {
+        return;
+    }
+    files.sort_by_key(|a| a.0);
+    let mut remaining = files.len();
+    for (_, path) in files {
+        if remaining <= PREPROCESSED_DISK_ENTRIES {
+            break;
+        }
+        if path == keep {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            remaining -= 1;
+        }
+    }
+}
+
+fn write_preprocessed_file(path: &Path, value: &str) {
+    if value.is_empty() || value.len() as u64 > PREPROCESSED_DISK_MAX_BYTES {
+        return;
+    }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "preprocessed".to_string());
+    let temp = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
+    if std::fs::write(&temp, value).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return;
+    }
+    if std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        if std::fs::rename(&temp, path).is_err() {
+            let _ = std::fs::remove_file(&temp);
+            return;
+        }
+    }
+    prune_preprocessed_cache(parent, path);
+}
+
+fn load_preprocessed_cache(player_url: &str) -> Option<String> {
+    read_preprocessed_file(&preprocessed_cache_path(player_url)?)
+}
+
+fn store_preprocessed_cache(player_url: &str, value: &str) {
+    if let Some(path) = preprocessed_cache_path(player_url) {
+        write_preprocessed_file(&path, value);
+    }
+}
+
+fn remove_preprocessed_cache(player_url: &str) {
+    if let Some(path) = preprocessed_cache_path(player_url) {
+        let _ = std::fs::remove_file(path);
+    }
+}
 
 struct CipherParams {
     url: String,
@@ -255,7 +395,7 @@ impl ChallengeSolver {
         let mut n_values = cached_values(&self.cache, &player_url, false);
 
         if !requests.is_empty() {
-            let preprocessed = {
+            let cached = {
                 let mut cache = self.cache.lock_unpoisoned();
                 cache
                     .preprocessed
@@ -265,6 +405,17 @@ impl ChallengeSolver {
                         value.clone()
                     })
             };
+            let preprocessed = match cached {
+                Some(value) => Some(value),
+                None => match load_preprocessed_cache(&player_url) {
+                    Some(value) => {
+                        let mut cache = self.cache.lock_unpoisoned();
+                        remember_preprocessed(&mut cache, &player_url, value.clone());
+                        Some(value)
+                    }
+                    None => None,
+                },
+            };
             // The preprocessed player is all the solver needs. Fetching the
             // multi-megabyte raw source as well is pure overhead.
             let source = if preprocessed.is_some() {
@@ -273,6 +424,7 @@ impl ChallengeSolver {
                 match youtube::player_source(&player_url, config).await {
                     Ok(source) => Some(source),
                     Err(error) => {
+                        self.invalidate_preprocessed(&player_url);
                         youtube::forget_player_source(&player_url);
                         youtube::forget_player_js_url();
                         report.error = Some(format!("could not fetch player JS: {error}"));
@@ -294,6 +446,7 @@ impl ChallengeSolver {
             {
                 Ok(output) => {
                     if output.kind == "error" {
+                        self.invalidate_preprocessed(&player_url);
                         youtube::forget_player_source(&player_url);
                         youtube::forget_player_js_url();
                         report.error = Some(
@@ -304,20 +457,9 @@ impl ChallengeSolver {
                         warn!("{}", report.error.as_deref().unwrap_or_default());
                     } else {
                         if let Some(preprocessed) = output.preprocessed_player {
+                            store_preprocessed_cache(&player_url, &preprocessed);
                             let mut cache = self.cache.lock_unpoisoned();
-                            if cache.preprocessed.len() >= PREPROCESSED_CACHE_ENTRIES
-                                && !cache.preprocessed.contains_key(&player_url)
-                                && let Some(oldest) = cache
-                                    .preprocessed
-                                    .iter()
-                                    .min_by_key(|(_, (used_at, _))| *used_at)
-                                    .map(|(key, _)| key.clone())
-                            {
-                                cache.preprocessed.remove(&oldest);
-                            }
-                            cache
-                                .preprocessed
-                                .insert(player_url.clone(), (Instant::now(), preprocessed));
+                            remember_preprocessed(&mut cache, &player_url, preprocessed);
                         }
                         if let Some(responses) = output.responses {
                             for response in responses {
@@ -357,6 +499,7 @@ impl ChallengeSolver {
                     }
                 }
                 Err(error) => {
+                    self.invalidate_preprocessed(&player_url);
                     youtube::forget_player_source(&player_url);
                     youtube::forget_player_js_url();
                     report.error = Some(error);
@@ -392,6 +535,29 @@ fn insert_bounded(
         cache.remove(&oldest);
     }
     cache.insert(key, value);
+}
+
+fn remember_preprocessed(cache: &mut SolverCache, player_url: &str, value: String) {
+    if cache.preprocessed.len() >= PREPROCESSED_CACHE_ENTRIES
+        && !cache.preprocessed.contains_key(player_url)
+        && let Some(oldest) = cache
+            .preprocessed
+            .iter()
+            .min_by_key(|(_, (used_at, _))| *used_at)
+            .map(|(key, _)| key.clone())
+    {
+        cache.preprocessed.remove(&oldest);
+    }
+    cache
+        .preprocessed
+        .insert(player_url.to_string(), (Instant::now(), value));
+}
+
+impl ChallengeSolver {
+    fn invalidate_preprocessed(&self, player_url: &str) {
+        self.cache.lock_unpoisoned().preprocessed.remove(player_url);
+        remove_preprocessed_cache(player_url);
+    }
 }
 
 fn collect_requests<'a>(
@@ -788,6 +954,21 @@ mod tests {
             needs_challenge: false,
             user_agent: "test",
         }
+    }
+
+    #[test]
+    fn preprocessed_disk_cache_roundtrips_and_matches_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.preprocessed");
+        assert!(read_preprocessed_file(&path).is_none());
+        write_preprocessed_file(&path, "first");
+        assert_eq!(read_preprocessed_file(&path).as_deref(), Some("first"));
+        write_preprocessed_file(&path, "second");
+        assert_eq!(read_preprocessed_file(&path).as_deref(), Some("second"));
+
+        assert_eq!(solver_cache_version().len(), 16);
+        let manifest = include_str!("../node/solver/manifest.json");
+        assert!(manifest.contains(solver_cache_version()));
     }
 
     #[test]

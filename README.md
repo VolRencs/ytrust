@@ -47,10 +47,13 @@ TVHTML5 player are read from the watch page's `ytcfg`, so regular resolves do
 not download the player JS before the player API request. The player JS source
 is fetched only for challenge solving and is cached with in-flight
 deduplication. Player JS URLs are cached for 30 minutes, and the preprocessed
-player is reused across videos to keep subsequent resolves fast. Both TVHTML5
-clients solve challenges with the `tcl` player variant and an 8-digit signature
-timestamp; `tv_downgraded` also reads that timestamp from the tcl player JS
-because it does not use a ytcfg `STS` value.
+player is reused across videos to keep subsequent resolves fast. The
+preprocessed player is also cached on disk under the platform cache directory
+(`ytrust/player-cache`), shared by the CLI and Node module and versioned by the
+solver bundle hash, so fresh processes skip downloading and preprocessing the
+player JS. Set `YTRUST_NO_PLAYER_CACHE=1` to disable it or
+`YTRUST_PLAYER_CACHE_DIR` to relocate it. `tv_downgraded` uses the `tcl`
+player variant with an 8-digit signature timestamp.
 
 ## CLI
 

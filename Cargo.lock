@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "ytrust"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "aes",
  "cbc",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "ytrust-node"
-version = "1.7.0"
+version = "1.7.1"
 dependencies = [
  "napi",
  "napi-build",

@@ -42,12 +42,14 @@ yt-dlp EJS 0.9.0 bundle (single self-contained file, meriyah 7.4.7, astring
 proxy/timeout/cookies configuration as the API requests. This keeps challenge
 solving off the Node event loop. The player JS cache deduplicates concurrent
 fetches, and the preprocessed EJS player is reused across videos, so subsequent
-resolves skip most of the solver warm-up cost. Signature timestamps come from
-the watch page's `ytcfg`; the multi-megabyte player JS is downloaded only for
-challenge solving or a narrow page-reload retry. Both TVHTML5 clients solve
-challenges with the `tcl` player variant and an 8-digit signature timestamp;
-`tv_downgraded` also reads that timestamp from the tcl player JS because it
-does not use a ytcfg `STS` value.
+resolves skip most of the solver warm-up cost. The preprocessed player is also
+cached on disk under the platform cache directory (`ytrust/player-cache`,
+shared with the CLI and keyed by the solver bundle hash), so a fresh Node
+process can reuse it; set `YTRUST_NO_PLAYER_CACHE=1` to disable it or
+`YTRUST_PLAYER_CACHE_DIR` to relocate it. Signature timestamps come from the
+watch page's `ytcfg`; the multi-megabyte player JS is downloaded only for
+challenge solving or a narrow page-reload retry. `tv_downgraded` uses the
+`tcl` player variant with an 8-digit signature timestamp.
 
 ## Browser cookies
 
