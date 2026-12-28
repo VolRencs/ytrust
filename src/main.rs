@@ -131,7 +131,20 @@ async fn run(mut cli: Cli, events: Option<EventSink>) -> Result<RunReport> {
         && (json_mode != JsonMode::None
             || (!cli.list_formats && !cli.list_audio_tracks && !simulate && !skip_media));
     let metadata_only = cli.no_solve || (json_mode == JsonMode::None && (simulate || skip_media));
-    let cookies = cookies::load(cli.cookies.as_deref(), cli.cookies_from_browser.as_deref())?;
+    let cookies = {
+        let cookie_file = cli.cookies.clone();
+        let cookie_browser = cli.cookies_from_browser.clone();
+        tokio::task::spawn_blocking(move || {
+            cookies::load(cookie_file.as_deref(), cookie_browser.as_deref())
+        })
+        .await
+        .map_err(|error| {
+            YtrustError::coded(
+                ErrorCode::Cookies,
+                format!("cookie loading task failed: {error}"),
+            )
+        })??
+    };
     if cookies.sapisid.is_some() {
         debug!("loaded authenticated cookies");
     }

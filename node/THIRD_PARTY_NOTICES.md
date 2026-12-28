@@ -9,13 +9,13 @@ texts of EJS, meriyah, and astring are embedded in the bundle banner.
 
 SHA-256 checksum of the bundled file:
 
-- `solver.min.js`: `994b29689c1f391f19063add0114697a215bdda376bb17d5b9ecd98cc2c10ea1`
+- `solver.min.js`: `49520e54cc8eed9b9f21db562179ee296ac09a0094ea146461ae23a94c3d64af`
 
 ## Bundled JavaScript dependencies
 
 `node/solver/solver.min.js` bundles the following libraries:
 
-- **meriyah** 7.4.5 — ISC License, Copyright (c) 2019 and later, KFlash and others.
+- **meriyah** 7.4.7 — ISC License, Copyright (c) 2019 and later, KFlash and others.
 - **astring** 1.9.0 — MIT License, Copyright (c) 2015, David Bonnet.
 
 The bundle is built with esbuild 0.28.2. Run `pnpm build:solver` to regenerate

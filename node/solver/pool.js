@@ -10,7 +10,9 @@ const MAX_WORKERS = Math.max(
   Math.min(4, Number.isFinite(configured) && configured > 0 ? configured : availableParallelism()),
 );
 
-const workerEnv = { ...process.env, NODE_OPTIONS: "" };
+// Do not forward host environment variables (which may contain secrets) into
+// the worker that evaluates remote player JavaScript.
+const workerEnv = { NODE_OPTIONS: "" };
 
 const slots = [];
 const queue = [];

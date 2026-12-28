@@ -22,9 +22,13 @@ function requireNative() {
 const ERROR_CODES = [
   ["NATIVE_LOAD", /native addon is unavailable|Cannot find native binding|Failed to load native binding/i],
   ["AGE_RESTRICTED", /age.?restricted|confirm your age/i],
-  ["BOTCHECK", /confirm you.?re not a bot|sign in to confirm you.?re not a bot/i],
+  ["BOTCHECK", /confirm you.?re not a bot|sign in to confirm you.?re not a bot|requires login|login required/i],
   ["PRIVATE", /private video|video is private/i],
-  ["UNAVAILABLE", /unavailable|does not exist|removed|terminated/i],
+  ["FORMAT_NOT_FOUND", /format not available|no format matched/i],
+  [
+    "UNAVAILABLE",
+    /unavailable|does not exist|removed|terminated|isn['’]?t available|is not available|not available|members[- ]only|channel's members/i,
+  ],
   ["CHALLENGE_FAILED", /challenge|player js|cipher/i],
   ["FFMPEG", /ffmpeg/i],
   ["COOKIES", /cookie/i],
@@ -37,7 +41,6 @@ const ERROR_CODES = [
     /invalid (url|playlist|search|download section|video id|numeric filter)|search query is empty|playlist items start at 1|playlist URL has no list parameter|multiple download sections|unsupported format (selector|filter)|unclosed format filter|empty format selector/i,
   ],
   ["NO_AUDIO", /no audio/i],
-  ["FORMAT_NOT_FOUND", /format not available|no format matched/i],
   ["TIMEOUT", /timed out|timeout/i],
   ["HTTP", /HTTP \d{3}|status \d{3}/i],
   ["IO", /I\/O:|os error|no such file|broken pipe/i],

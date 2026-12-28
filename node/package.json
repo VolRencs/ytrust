@@ -1,8 +1,8 @@
 {
   "name": "ytrust",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
-  "packageManager": "pnpm@12.28.0+sha512.1dbe73bc3b975a92803cb58b5e65e761ac22e60990e6bc5b5d89b73df616eec74aaee5f83290ddd628fec2988fe869fbfb88117f68a2c86c5d125bdab7321369",
+  "packageManager": "pnpm@12.31.0+sha512.90cdfee8c65ef9820815252693b0ca14d16bb15283fb5729d82b37dc33c46f69a0dc2539c0cca8a7f737a5a1e20a351d630611ce0809504f824daa7e36f4b9d0",
   "description": "Native ytrust bindings for Node.js",
   "license": "GPL-3.0-only",
   "repository": {
@@ -79,12 +79,12 @@
     "prepack": "pnpm check:solver && pnpm build"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
-    "@napi-rs/cli": "^3.12.0",
-    "@types/node": "^26.6.11",
+    "@biomejs/biome": "^2.6.12",
+    "@napi-rs/cli": "^3.13.0",
+    "@types/node": "^26.6.12",
     "astring": "1.9.0",
     "esbuild": "0.28.2",
-    "meriyah": "7.4.5",
-    "typescript": "^7.0.2"
+    "meriyah": "7.4.7",
+    "typescript": "^7.1.2"
   }
 }

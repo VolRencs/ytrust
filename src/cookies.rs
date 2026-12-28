@@ -271,13 +271,38 @@ fn load_netscape(path: &Path) -> Result<CookieJar> {
     Ok(jar)
 }
 
+fn is_supported_browser(browser: &str) -> bool {
+    matches!(
+        browser.to_ascii_lowercase().as_str(),
+        "firefox" | "chrome" | "chromium" | "brave" | "edge" | "vivaldi" | "opera"
+    )
+}
+
+fn looks_like_path(value: &str) -> bool {
+    value.contains('/') || value.contains('\\') || Path::new(value).is_absolute()
+}
+
 fn load_browser(spec: &str) -> Result<CookieJar> {
     let spec = spec.trim();
-    let (browser, profile) = match spec.split_once(':') {
-        Some((browser, profile)) if !profile.is_empty() => {
-            (browser.to_ascii_lowercase(), Some(profile.to_string()))
+    let (browser, profile) = if let Some((browser, profile)) = spec.split_once(':') {
+        if is_supported_browser(browser) {
+            (
+                browser.to_ascii_lowercase(),
+                (!profile.is_empty()).then(|| profile.to_string()),
+            )
+        } else if looks_like_path(spec) || Path::new(spec).exists() {
+            // A bare cookie path (including Windows `C:\...` paths) was
+            // passed instead of a `browser:profile` specification.
+            return load_from_path(Path::new(spec));
+        } else {
+            return Err(unsupported_browser(browser));
         }
-        _ => (spec.to_ascii_lowercase(), None),
+    } else if is_supported_browser(spec) {
+        (spec.to_ascii_lowercase(), None)
+    } else if looks_like_path(spec) || Path::new(spec).exists() {
+        return load_from_path(Path::new(spec));
+    } else {
+        return Err(unsupported_browser(spec));
     };
 
     let Some(profile) = profile else {
@@ -832,10 +857,14 @@ fn domain_matches(host: &str, domain: &str, host_only: bool) -> bool {
     if host.eq_ignore_ascii_case(domain) {
         return true;
     }
-    !host_only
-        && host
-            .to_ascii_lowercase()
-            .ends_with(&format!(".{}", domain.to_ascii_lowercase()))
+    if host_only {
+        return false;
+    }
+    let host = host.as_bytes();
+    let domain = domain.as_bytes();
+    host.len() > domain.len()
+        && host[host.len() - domain.len() - 1] == b'.'
+        && host[host.len() - domain.len()..].eq_ignore_ascii_case(domain)
 }
 
 fn path_matches(request_path: &str, cookie_path: &str) -> bool {
@@ -933,6 +962,24 @@ mod tests {
             jar.header_for_url("https://www.youtube.com/"),
             Some("SID=secret".to_string())
         );
+    }
+
+    #[test]
+    fn accepts_bare_cookie_paths_and_rejects_unknown_browsers() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cookies.txt");
+        std::fs::write(
+            &path,
+            "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tFALSE\t0\tSID\tsecret\n",
+        )
+        .unwrap();
+        let jar = load_browser(path.to_str().unwrap()).unwrap();
+        assert_eq!(
+            jar.header_for_url("https://www.youtube.com/"),
+            Some("SID=secret".to_string())
+        );
+        assert!(load_browser("safari").is_err());
+        assert!(load_browser("firefox:/definitely/missing/path").is_err());
     }
 
     #[test]

@@ -346,11 +346,9 @@ impl Progress {
 
 fn progress_value(state: &ProgressState) -> Value {
     let percent = aggregate_percent(&state.components, state.phase.as_ref());
-    let done = state
-        .components
-        .iter()
-        .map(|component| component.done)
-        .sum::<u64>();
+    let done = state.components.iter().fold(0u64, |total, component| {
+        total.saturating_add(component.done)
+    });
     let total = total_if_known(&state.components);
     let estimate = estimated_total(&state.components);
     let elapsed = state.started.elapsed().as_secs_f64();
@@ -440,16 +438,15 @@ fn total_if_known(components: &[ComponentState]) -> Option<u64> {
     if components.is_empty() {
         return None;
     }
-    components
-        .iter()
-        .try_fold(0u64, |total, component| Some(total + component.total?))
+    components.iter().try_fold(0u64, |total, component| {
+        Some(total.saturating_add(component.total?))
+    })
 }
 
 fn estimated_total(components: &[ComponentState]) -> u64 {
-    components
-        .iter()
-        .filter_map(|component| component.total)
-        .sum()
+    components.iter().fold(0u64, |total, component| {
+        total.saturating_add(component.total.unwrap_or(0))
+    })
 }
 
 fn aggregate_percent(components: &[ComponentState], phase: Option<&PhaseState>) -> f64 {
@@ -458,7 +455,9 @@ fn aggregate_percent(components: &[ComponentState], phase: Option<&PhaseState>) 
     {
         return percent.clamp(0.0, 100.0);
     }
-    let done = components.iter().map(|c| c.done).sum::<u64>();
+    let done = components.iter().fold(0u64, |total, component| {
+        total.saturating_add(component.done)
+    });
     let total = total_if_known(components);
     if let Some(total) = total.filter(|total| *total > 0) {
         return (done.min(total) as f64 / total as f64 * 100.0).clamp(0.0, 100.0);
@@ -468,8 +467,9 @@ fn aggregate_percent(components: &[ComponentState], phase: Option<&PhaseState>) 
         let known_done = components
             .iter()
             .filter(|component| component.total.is_some())
-            .map(|component| component.done)
-            .sum::<u64>();
+            .fold(0u64, |total, component| {
+                total.saturating_add(component.done)
+            });
         return (known_done.min(known_total) as f64 / known_total as f64 * 100.0).clamp(0.0, 100.0);
     }
     0.0
@@ -510,5 +510,16 @@ mod tests {
         };
         let components = vec![component("media", Some(100), 100)];
         assert_eq!(aggregate_percent(&components, Some(&phase)), 25.0);
+    }
+
+    #[test]
+    fn saturates_progress_sums() {
+        let components = vec![
+            component("a", Some(u64::MAX), u64::MAX),
+            component("b", Some(1), 1),
+        ];
+        assert_eq!(total_if_known(&components), Some(u64::MAX));
+        assert_eq!(estimated_total(&components), u64::MAX);
+        assert!((0.0..=100.0).contains(&aggregate_percent(&components, None)));
     }
 }

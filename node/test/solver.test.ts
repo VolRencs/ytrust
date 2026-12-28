@@ -19,13 +19,25 @@ test("bundled solver exposes a callable jsc global", () => {
 
 test("bundled solver manifest matches solver.min.js", async () => {
   const directory = new URL("../solver/", import.meta.url);
-  const [bundle, manifest] = await Promise.all([
+  const [bundle, manifest, packageJson] = await Promise.all([
     readFile(new URL("solver.min.js", directory)),
     readFile(new URL("manifest.json", directory), "utf8"),
+    readFile(new URL("../package.json", import.meta.url), "utf8"),
   ]);
-  const parsed = JSON.parse(manifest) as { sha256?: string; ejs?: string; meriyah?: string };
+  const parsed = JSON.parse(manifest) as {
+    sha256?: string;
+    ejs?: string;
+    meriyah?: string;
+    astring?: string;
+    esbuild?: string;
+  };
+  const pkg = JSON.parse(packageJson) as {
+    devDependencies: Record<string, string>;
+  };
   assert.equal(parsed.ejs, "0.9.0");
-  assert.equal(parsed.meriyah, "7.4.5");
+  assert.equal(parsed.meriyah, pkg.devDependencies.meriyah);
+  assert.equal(parsed.astring, pkg.devDependencies.astring);
+  assert.equal(parsed.esbuild, pkg.devDependencies.esbuild);
   assert.equal(createHash("sha256").update(bundle).digest("hex"), parsed.sha256);
 });
 

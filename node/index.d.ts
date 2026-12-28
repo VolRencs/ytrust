@@ -70,6 +70,9 @@ export interface VideoResult {
   thumbnails?: Array<{ url: string; width?: number | null; height?: number | null }>;
   webpage_url: string;
   original_url?: string;
+  extractor?: string;
+  extractor_key?: string;
+  epoch?: number;
   uploader?: string;
   channel?: string;
   channel_id?: string;
@@ -111,6 +114,9 @@ export interface PlaylistResult {
   title: string;
   webpage_url: string;
   original_url?: string;
+  extractor?: string;
+  extractor_key?: string;
+  epoch?: number;
   playlist_count: number;
   entries: PlaylistEntry[];
 }

@@ -17,7 +17,7 @@ a token.
 
 ## Requirements
 
-- Rust 1.100+ to build from source
+- Rust 1.101+ to build from source
 - Node.js 26+ for the native module (prebuilt addon targets `linux-x64-gnu`, glibc 2.35+)
 - Node.js 26+ for `signatureCipher`/`n` solving in the CLI (needed only when
   YouTube exposes ciphered formats). If Node.js is unavailable, pass
@@ -37,7 +37,7 @@ pnpm build         # produces ytrust.linux-x64-gnu.node and native.cjs
 
 The Node addon ships as a prebuilt `.node` binary; consumers do not need a Rust
 toolchain. It bundles ytrust's own build of the yt-dlp EJS 0.9.0 challenge
-solver (single self-contained file, meriyah 7.4.5, astring 1.9.0) so
+solver (single self-contained file, meriyah 7.4.7, astring 1.9.0) so
 `n`-challenge URLs are returned without unresolved signatures. Fresh
 googlevideo URLs can still hit a short CDN cold-start `403`; external
 downloaders should retry that response (for ffmpeg, add
@@ -47,8 +47,10 @@ TVHTML5 player are read from the watch page's `ytcfg`, so regular resolves do
 not download the player JS before the player API request. The player JS source
 is fetched only for challenge solving and is cached with in-flight
 deduplication. Player JS URLs are cached for 30 minutes, and the preprocessed
-player is reused across videos to keep subsequent resolves fast. `tv_downgraded`
-uses the `tcl` player variant with an 8-digit signature timestamp.
+player is reused across videos to keep subsequent resolves fast. Both TVHTML5
+clients solve challenges with the `tcl` player variant and an 8-digit signature
+timestamp; `tv_downgraded` also reads that timestamp from the tcl player JS
+because it does not use a ytcfg `STS` value.
 
 ## CLI
 

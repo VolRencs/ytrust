@@ -18,6 +18,9 @@ test("errorCode classifies common failures", () => {
   assert.equal(errorCode("playlist URL has no list parameter"), "INVALID_INPUT");
   assert.equal(errorCode("invalid URL: "), "INVALID_INPUT");
   assert.equal(errorCode("YouTube: This video is unavailable"), "UNAVAILABLE");
+  assert.equal(errorCode("YouTube: This content isn't available"), "UNAVAILABLE");
+  assert.equal(errorCode("YouTube: This video is available to this channel's members"), "UNAVAILABLE");
+  assert.equal(errorCode("YouTube: This video requires login"), "BOTCHECK");
   assert.equal(errorCode("YouTube request timed out"), "TIMEOUT");
   assert.equal(errorCode("format not available: 137"), "FORMAT_NOT_FOUND");
   assert.equal(errorCode("ffmpeg was not found"), "FFMPEG");

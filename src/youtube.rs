@@ -297,6 +297,7 @@ fn valid_id(id: &str) -> Option<String> {
 pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<VideoInfo> {
     let client = build_client(config)?;
     let mut errors = Vec::new();
+    let mut unresolved_fallback: Option<VideoInfo> = None;
 
     for &client_kind in client_order(config) {
         tracing::debug!("trying YouTube player client {client_kind:?}");
@@ -325,11 +326,17 @@ pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<Video
                                 }
                             },
                         };
-                        let Some(player_url) = player_url else {
-                            continue;
-                        };
-                        info.player_js_url = Some(player_url);
-                        return Ok(info);
+                        if let Some(player_url) = player_url {
+                            info.player_js_url = Some(player_url);
+                            return Ok(info);
+                        }
+                        // Keep the valid formats as a last resort if no client
+                        // can provide a player JS URL; callers can still try
+                        // resolving the URL themselves or report unresolved
+                        // challenges instead of losing every format.
+                        if unresolved_fallback.is_none() {
+                            unresolved_fallback = Some(info);
+                        }
                     }
                     Ok(_) => {
                         errors.push(YtrustError::coded(
@@ -344,6 +351,9 @@ pub async fn fetch_video(video_id: &str, config: &RequestConfig) -> Result<Video
         }
     }
 
+    if let Some(info) = unresolved_fallback {
+        return Ok(info);
+    }
     Err(best_error(errors).unwrap_or_else(|| {
         YtrustError::coded(
             ErrorCode::Unavailable,
@@ -459,6 +469,19 @@ fn remember_player_js_url(url: &str) {
     let cache = &*PLAYER_JS_URL_CACHE;
     let mut guard = cache.lock_unpoisoned();
     *guard = Some((Instant::now(), url.to_string()));
+}
+
+pub(crate) fn forget_player_js_url() {
+    let cache = &*PLAYER_JS_URL_CACHE;
+    let mut guard = cache.lock_unpoisoned();
+    *guard = None;
+}
+
+pub(crate) fn forget_player_source(url: &str) {
+    let mut sources = PLAYER_SOURCES.lock_unpoisoned();
+    sources.remove(url);
+    let mut timestamps = SIGNATURE_TIMESTAMPS.lock_unpoisoned();
+    timestamps.remove(url);
 }
 
 /// Resolve the current player JS URL from the watch page.
@@ -879,15 +902,25 @@ pub async fn fetch_playlist(
         {
             title = found_title;
         }
-        let entries_root =
-            find_key_value(&response, "playlistVideoListRenderer").unwrap_or(&response);
-        collect_playlist_videos(entries_root, &mut entries, &mut seen, limit_usize);
+        let (entries_root, active) = match find_key_value(&response, "playlistVideoListRenderer") {
+            Some(root) => (root, true),
+            None => (&response, false),
+        };
+        let mut page_continuation = None;
+        collect_playlist_page(
+            entries_root,
+            &mut entries,
+            &mut seen,
+            limit_usize,
+            &mut page_continuation,
+            active,
+        );
         tracing::debug!("playlist browse response: entries={}", entries.len());
 
         if entries.len() >= limit_usize {
             break;
         }
-        continuation = find_continuation_token(&response);
+        continuation = page_continuation.or_else(|| find_continuation_token(&response));
         if continuation.is_none() {
             break;
         }
@@ -1201,12 +1234,23 @@ pub async fn fetch_search(query: &str, limit: u64, config: &RequestConfig) -> Re
             config,
         )
         .await?;
-        let entries_root = find_key_value(&response, "searchResultsRenderer").unwrap_or(&response);
-        collect_playlist_videos(entries_root, &mut entries, &mut seen, limit_usize);
+        let (entries_root, active) = match find_key_value(&response, "searchResultsRenderer") {
+            Some(root) => (root, true),
+            None => (&response, false),
+        };
+        let mut page_continuation = None;
+        collect_playlist_page(
+            entries_root,
+            &mut entries,
+            &mut seen,
+            limit_usize,
+            &mut page_continuation,
+            active,
+        );
         if entries.len() >= limit_usize {
             break;
         }
-        continuation = find_continuation_token(&response);
+        continuation = page_continuation.or_else(|| find_continuation_token(&response));
         if continuation.is_none() {
             break;
         }
@@ -1463,7 +1507,14 @@ impl ClientKind {
         matches!(self, Self::TvSamsung | Self::TvDowngraded)
     }
 
-    /// `tv_downgraded` requires a `tcl` player with an 8-digit STS.
+    /// TVHTML5 clients solve challenges with the `tcl` player variant and an
+    /// 8-digit signature timestamp, matching yt-dlp's `FORCE_STS_SUFFIX`.
+    fn uses_tcl_player(self) -> bool {
+        matches!(self, Self::TvSamsung | Self::TvDowngraded)
+    }
+
+    /// `tv_downgraded` has no ytcfg STS source, so it also reads the
+    /// signature timestamp from the tcl player JS before its API request.
     fn requires_tcl_player(self) -> bool {
         matches!(self, Self::TvDowngraded)
     }
@@ -1532,33 +1583,36 @@ async fn fetch_player_response(
             .as_ref()
             .and_then(player_js_url_from_cfg)
             .or_else(cached_player_js_url);
-        player_js_url = if client_kind.requires_tcl_player() {
-            base_player_url.as_deref().and_then(tcl_player_js_url)
-        } else {
-            base_player_url
+        player_js_url = match base_player_url.as_deref() {
+            Some(base) if client_kind.uses_tcl_player() => tcl_player_js_url(base)
+                .or_else(|| (!client_kind.requires_tcl_player()).then(|| base.to_string())),
+            Some(base) => Some(base.to_string()),
+            None => None,
         };
         if let Some(player_url) = player_js_url.as_deref() {
-            if !client_kind.requires_tcl_player() {
-                remember_player_js_url(player_url);
-            }
-            let sts = if client_kind.requires_tcl_player() {
-                match cached_sts(player_url) {
-                    Some(value) => Some(value),
-                    None => match signature_timestamp_fresh(player_url, config).await {
-                        Ok(value) => Some(value),
-                        Err(error) => {
-                            tracing::debug!(
-                                "TvDowngraded signature timestamp unavailable: {error}"
-                            );
-                            None
-                        }
-                    },
-                }
+            remember_player_js_url(player_url);
+            let ytcfg_sts = if client_kind.requires_tcl_player() {
+                None
             } else {
                 ytcfg
                     .as_ref()
                     .and_then(sts_from_ytcfg)
                     .or_else(|| cached_sts(player_url))
+            };
+            let sts = match ytcfg_sts {
+                Some(value) => Some(value),
+                None => match cached_sts(player_url) {
+                    Some(value) => Some(value),
+                    None => match signature_timestamp_fresh(player_url, config).await {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            tracing::debug!(
+                                "{client_kind:?} signature timestamp unavailable: {error}"
+                            );
+                            None
+                        }
+                    },
+                },
             };
             if let Some(sts) = sts {
                 body["playbackContext"] = playback_context(Some(sts));
@@ -1793,7 +1847,7 @@ where
 
 fn playability_code(reason: &str) -> ErrorCode {
     let reason = reason.to_ascii_lowercase();
-    if reason.contains("not a bot") {
+    if reason.contains("not a bot") || reason.contains("confirm you're not a bot") {
         ErrorCode::BotCheck
     } else if reason.contains("age-restricted")
         || reason.contains("age restricted")
@@ -1806,8 +1860,16 @@ fn playability_code(reason: &str) -> ErrorCode {
         || reason.contains("does not exist")
         || reason.contains("removed")
         || reason.contains("terminated")
+        || reason.contains("isn't available")
+        || reason.contains("is not available")
+        || reason.contains("not available")
+        || reason.contains("members-only")
+        || reason.contains("members only")
+        || reason.contains("channel's members")
     {
         ErrorCode::Unavailable
+    } else if reason.contains("requires login") || reason.contains("login required") {
+        ErrorCode::BotCheck
     } else {
         ErrorCode::Unknown
     }
@@ -2213,11 +2275,27 @@ fn find_key_value<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     }
 }
 
-fn collect_playlist_videos(
+fn is_continuation_container(key: &str) -> bool {
+    matches!(
+        key,
+        "playlistVideoListRenderer"
+            | "playlistPanelRenderer"
+            | "searchResultsRenderer"
+            | "gridRenderer"
+            | "reelShelfRenderer"
+    )
+}
+
+/// Collect playlist entries and the next continuation token in a single pass
+/// over the response page. Previously each page was traversed separately for
+/// entries and for the continuation token.
+fn collect_playlist_page(
     value: &Value,
     entries: &mut Vec<PlaylistEntry>,
     seen: &mut HashSet<String>,
     limit: usize,
+    continuation: &mut Option<String>,
+    active: bool,
 ) {
     if entries.len() >= limit {
         return;
@@ -2225,6 +2303,16 @@ fn collect_playlist_videos(
 
     match value {
         Value::Object(map) => {
+            let active = active || map.keys().any(|key| is_continuation_container(key));
+            if active
+                && continuation.is_none()
+                && let Some(token) = map
+                    .get("continuationCommand")
+                    .and_then(|command| command.get("token"))
+                    .and_then(Value::as_str)
+            {
+                *continuation = Some(token.to_string());
+            }
             if let Some(renderer) = map
                 .get("videoRenderer")
                 .or_else(|| map.get("playlistVideoRenderer"))
@@ -2261,7 +2349,7 @@ fn collect_playlist_videos(
                 push_playlist_entry(entries, seen, limit, id, title, duration, thumbnails);
             }
             for child in map.values() {
-                collect_playlist_videos(child, entries, seen, limit);
+                collect_playlist_page(child, entries, seen, limit, continuation, active);
                 if entries.len() >= limit {
                     break;
                 }
@@ -2269,7 +2357,7 @@ fn collect_playlist_videos(
         }
         Value::Array(items) => {
             for child in items {
-                collect_playlist_videos(child, entries, seen, limit);
+                collect_playlist_page(child, entries, seen, limit, continuation, active);
                 if entries.len() >= limit {
                     break;
                 }
@@ -2343,17 +2431,7 @@ fn find_continuation_token(value: &Value) -> Option<String> {
 fn find_continuation_token_in(value: &Value, active: bool) -> Option<String> {
     match value {
         Value::Object(map) => {
-            let active = active
-                || map.keys().any(|key| {
-                    matches!(
-                        key.as_str(),
-                        "playlistVideoListRenderer"
-                            | "playlistPanelRenderer"
-                            | "searchResultsRenderer"
-                            | "gridRenderer"
-                            | "reelShelfRenderer"
-                    )
-                });
+            let active = active || map.keys().any(|key| is_continuation_container(key));
             if active
                 && let Some(token) = map
                     .get("continuationCommand")
@@ -2512,6 +2590,22 @@ mod tests {
         assert_eq!(
             playability_code("This video is unavailable"),
             ErrorCode::Unavailable
+        );
+        assert_eq!(
+            playability_code("This content isn't available"),
+            ErrorCode::Unavailable
+        );
+        assert_eq!(
+            playability_code("This video is available to this channel's members"),
+            ErrorCode::Unavailable
+        );
+        assert_eq!(
+            playability_code("Sign in to confirm you’re not a bot"),
+            ErrorCode::BotCheck
+        );
+        assert_eq!(
+            playability_code("This video requires login"),
+            ErrorCode::BotCheck
         );
     }
 
@@ -2754,6 +2848,35 @@ mod tests {
     }
 
     #[test]
+    fn collects_playlist_entries_and_continuation_in_one_pass() {
+        let response = json!({
+            "contents": {
+                "playlistVideoListRenderer": {
+                    "contents": [
+                        {"playlistVideoRenderer": {
+                            "videoId": "aaaaaaaaaaa",
+                            "title": {"simpleText": "one"}
+                        }},
+                        {"continuationItemRenderer": {
+                            "continuationEndpoint": {
+                                "continuationCommand": {"token": "next"}
+                            }
+                        }}
+                    ]
+                }
+            }
+        });
+        let root = find_key_value(&response, "playlistVideoListRenderer").unwrap();
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        let mut continuation = None;
+        collect_playlist_page(root, &mut entries, &mut seen, 10, &mut continuation, true);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "aaaaaaaaaaa");
+        assert_eq!(continuation.as_deref(), Some("next"));
+    }
+
+    #[test]
     fn continuation_only_comes_from_known_containers() {
         let response = json!({
             "unrelated": {"continuationCommand": {"token": "wrong"}},
@@ -2905,12 +3028,16 @@ mod tests {
     }
 
     #[test]
-    fn tv_downgraded_uses_tcl_playback_context() {
+    fn tv_clients_use_tcl_playback_context() {
         assert!(ClientKind::TvDowngraded.uses_playback_context());
+        assert!(ClientKind::TvDowngraded.uses_tcl_player());
         assert!(ClientKind::TvDowngraded.requires_tcl_player());
         assert!(ClientKind::TvSamsung.uses_playback_context());
+        assert!(ClientKind::TvSamsung.uses_tcl_player());
         assert!(!ClientKind::TvSamsung.requires_tcl_player());
         assert!(!ClientKind::VisionOs.uses_playback_context());
+        assert!(!ClientKind::VisionOs.uses_tcl_player());
         assert!(!ClientKind::IosProducer.uses_playback_context());
+        assert!(!ClientKind::IosProducer.uses_tcl_player());
     }
 }

@@ -8,6 +8,29 @@ const solver = readFileSync(join(here, "solver.min.js"), "utf8");
 
 const SOLVE_TIMEOUT_MS = 30_000;
 
+// Player code runs in the same process as the protocol-speaking solver
+// worker on the CLI. A stray console.log() must not corrupt its stdout stream,
+// so expose silent no-op console functions inside the VM instead.
+const silentConsole = Object.freeze({
+  log() {},
+  info() {},
+  warn() {},
+  error() {},
+  debug() {},
+  trace() {},
+  dir() {},
+  table() {},
+  assert() {},
+  clear() {},
+  count() {},
+  countReset() {},
+  group() {},
+  groupEnd() {},
+  time() {},
+  timeEnd() {},
+  timeLog() {},
+});
+
 let context;
 
 function solverContext() {
@@ -25,7 +48,7 @@ function solverContext() {
     btoa,
     crypto: globalThis.crypto,
     performance,
-    console,
+    console: silentConsole,
   });
   // The ytrust EJS bundle is self-contained and exposes `jsc` as a callable
   // global, so no `require` shim or lib/core split is needed.

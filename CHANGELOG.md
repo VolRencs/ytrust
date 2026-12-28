@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.7.0
+
+### Changed
+
+- Updated direct and transitive dependencies: `rusqlite` 0.44.0,
+  `tokio` 1.55.1, `thiserror` 2.0.27, `tracing` 0.1.45,
+  `tracing-subscriber` 0.3.24, `napi` 3.18.0, `napi-derive` 3.9.0 and
+  `napi-build` 2.8.0. The pinned toolchain is Rust 1.101.0 and the MSRV is
+  1.101.
+- Updated Node tooling: Biome 2.6.12, `@napi-rs/cli` 3.13.0,
+  `@types/node` 26.6.12, `meriyah` 7.4.7 and TypeScript 7.1.2. The EJS
+  solver bundle was rebuilt with meriyah 7.4.7 (manifest and SHA-256 updated).
+- CI and release workflows now use Rust 1.101.0 and pnpm 12.31.0, matching the
+  workspace package manager.
+- Both TVHTML5 clients now solve challenges with the `tcl` player variant and
+  an 8-digit signature timestamp (`FORCE_STS_SUFFIX` parity with yt-dlp);
+  `tv_samsung` still reads `STS` from `ytcfg` for its fast path, while
+  `tv_downgraded` reads it from the tcl player JS.
+
+### Fixed
+
+- A valid player response is no longer discarded when the player JS URL cannot
+  be resolved; its formats are kept as an unresolved fallback instead of
+  failing after other clients are tried.
+- Player JS URL/source caches are invalidated after challenge solver failures
+  and timeouts, and the CLI solver cache evicts the oldest entry instead of
+  clearing the whole cache when full.
+- New YouTube playability messages (content isn't available, members-only,
+  login required) map to stable `UNAVAILABLE`/`BOTCHECK` codes; the Node error
+  classifier matches the same messages.
+- Browser cookie loading accepts bare cookie paths (including Windows drive
+  paths), CLI cookie loading no longer blocks the async runtime, and cookie
+  domain matching no longer allocates a `String` per check.
+- Playlist and search responses now collect entries and the continuation token
+  in one traversal instead of walking each page twice.
+- Node solver workers no longer inherit the host environment, and the solver
+  VM has a silent `console` so remote player logs cannot corrupt the CLI
+  solver's JSON-lines protocol.
+- Progress byte sums saturate instead of wrapping at `u64::MAX`.
+- `index.d.ts` documents `extractor`, `extractor_key` and `epoch` on video and
+  playlist results.
+
 ## 1.6.0
 
 ### Changed

@@ -273,6 +273,8 @@ impl ChallengeSolver {
                 match youtube::player_source(&player_url, config).await {
                     Ok(source) => Some(source),
                     Err(error) => {
+                        youtube::forget_player_source(&player_url);
+                        youtube::forget_player_js_url();
                         report.error = Some(format!("could not fetch player JS: {error}"));
                         warn!("{}", report.error.as_deref().unwrap_or_default());
                         report.unresolved = apply_values(info, &sig_values, &n_values);
@@ -292,6 +294,8 @@ impl ChallengeSolver {
             {
                 Ok(output) => {
                     if output.kind == "error" {
+                        youtube::forget_player_source(&player_url);
+                        youtube::forget_player_js_url();
                         report.error = Some(
                             output
                                 .error
@@ -332,18 +336,20 @@ impl ChallengeSolver {
                                     if is_sig {
                                         sig_values.insert(challenge.clone(), value.clone());
                                         let mut cache = self.cache.lock_unpoisoned();
-                                        if cache.sig.len() >= SOLVER_CACHE_ENTRIES {
-                                            cache.sig.clear();
-                                        }
-                                        cache.sig.insert((player_url.clone(), challenge), value);
+                                        insert_bounded(
+                                            &mut cache.sig,
+                                            (player_url.clone(), challenge),
+                                            value,
+                                        );
                                     } else if is_n {
                                         debug!("n challenge {challenge} solved as {value}");
                                         n_values.insert(challenge.clone(), value.clone());
                                         let mut cache = self.cache.lock_unpoisoned();
-                                        if cache.n.len() >= SOLVER_CACHE_ENTRIES {
-                                            cache.n.clear();
-                                        }
-                                        cache.n.insert((player_url.clone(), challenge), value);
+                                        insert_bounded(
+                                            &mut cache.n,
+                                            (player_url.clone(), challenge),
+                                            value,
+                                        );
                                     }
                                 }
                             }
@@ -351,6 +357,8 @@ impl ChallengeSolver {
                     }
                 }
                 Err(error) => {
+                    youtube::forget_player_source(&player_url);
+                    youtube::forget_player_js_url();
                     report.error = Some(error);
                     warn!("{}", report.error.as_deref().unwrap_or_default());
                 }
@@ -370,6 +378,20 @@ impl ChallengeSolver {
 
 pub fn needs_challenges(info: &VideoInfo) -> bool {
     info.formats.iter().any(Format::needs_challenge)
+}
+
+fn insert_bounded(
+    cache: &mut HashMap<(String, String), String>,
+    key: (String, String),
+    value: String,
+) {
+    if cache.len() >= SOLVER_CACHE_ENTRIES
+        && !cache.contains_key(&key)
+        && let Some(oldest) = cache.keys().next().cloned()
+    {
+        cache.remove(&oldest);
+    }
+    cache.insert(key, value);
 }
 
 fn collect_requests<'a>(
